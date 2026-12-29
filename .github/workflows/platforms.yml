@@ -1,4 +1,4 @@
-# Builds and tries the app on Linux, Windows and Intel Macs. Run it by hand.
+# Builds and tries the app on Linux, Windows, Apple Silicon (arm64) and Intel Macs.
 name: Platforms
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
       only:
         description: Which system
         type: choice
-        options: [all, linux, windows, mac-intel]
+        options: [all, linux, windows, mac-arm64, mac-intel]
         default: all
 permissions:
   contents: read
@@ -22,7 +22,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install what the build needs
         run: |
-          # GitHub's package mirror sometimes hangs.
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\n' | sudo tee /etc/apt/apt.conf.d/99retry
           for i in 1 2 3; do sudo timeout 60 apt-get update -q && break; done
           sudo timeout 240 apt-get install -yq clang-19 lld-19 patchelf libwayland-dev wayland-protocols libxcb1-dev 'libxcb-*-dev' \
@@ -124,7 +123,43 @@ jobs:
             build/*.png
             build/*.zip
 
-  # Blood has no compiler for Intel Macs, so an Apple silicon Mac builds the app and an Intel one uses it.
+  mac-arm64-build:
+    if: inputs.only == 'all' || inputs.only == 'mac-arm64'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$BLOOD/blood-0.0.25-macos-arm64.tar.gz"
+          echo "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566  blood-0.0.25-macos-arm64.tar.gz" | shasum -a 256 -c
+          mkdir blood && tar xzf blood-0.0.25-macos-arm64.tar.gz -C blood
+          dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
+          echo "BLOOD_CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
+      - run: blood pkg fetch
+      - name: Build & Sign DMG (Apple Silicon)
+        run: |
+          sh tools/bundle.sh arm64
+          APP_PATH="build/arm64/Transfuse.app"
+          xattr -cr "$APP_PATH"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+
+          DMG_ROOT="build/dmg-arm64"
+          rm -rf "$DMG_ROOT"
+          mkdir -p "$DMG_ROOT"
+          cp -R "$APP_PATH" "$DMG_ROOT/"
+          ln -s /Applications "$DMG_ROOT/Applications"
+          hdiutil create -volname "Transfuse (Apple Silicon)" \
+            -srcfolder "$DMG_ROOT" \
+            -ov -format UDZO \
+            "build/transfuse-mac-arm64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-arm64-dmg
+          path: build/transfuse-mac-arm64.dmg
+
   mac-intel-build:
     if: inputs.only == 'all' || inputs.only == 'mac-intel'
     runs-on: macos-15
@@ -140,15 +175,28 @@ jobs:
           dirname "$(find "$PWD/blood" -name blood -type f | head -1)" >> "$GITHUB_PATH"
           echo "BLOOD_CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
       - run: blood pkg fetch
-      - name: Build
+      - name: Build & Sign DMG (Intel)
         run: |
           sh tools/bundle.sh intel
-          file build/intel/Transfuse.app/Contents/MacOS/transfuse
-          ditto --norsrc -c -k --keepParent build/intel/Transfuse.app build/transfuse-mac-x86_64.zip
+          APP_PATH="build/intel/Transfuse.app"
+          file "$APP_PATH/Contents/MacOS/transfuse"
+          xattr -cr "$APP_PATH"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+
+          DMG_ROOT="build/dmg-intel"
+          rm -rf "$DMG_ROOT"
+          mkdir -p "$DMG_ROOT"
+          cp -R "$APP_PATH" "$DMG_ROOT/"
+          ln -s /Applications "$DMG_ROOT/Applications"
+          hdiutil create -volname "Transfuse (Intel)" \
+            -srcfolder "$DMG_ROOT" \
+            -ov -format UDZO \
+            "build/transfuse-mac-x86_64.dmg"
       - uses: actions/upload-artifact@v4
         with:
-          name: mac-intel-app
-          path: build/transfuse-mac-x86_64.zip
+          name: mac-intel-dmg
+          path: build/transfuse-mac-x86_64.dmg
 
   mac-intel:
     needs: mac-intel-build
@@ -158,12 +206,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: mac-intel-app
+          name: mac-intel-dmg
           path: build
       - name: Use it
         run: |
           uname -m
-          ditto -x -k build/transfuse-mac-x86_64.zip build
+          hdiutil attach build/transfuse-mac-x86_64.dmg -mountpoint /Volumes/TransfuseDMG -nobrowse -readonly
+          cp -R /Volumes/TransfuseDMG/Transfuse.app build/Transfuse.app
+          hdiutil detach /Volumes/TransfuseDMG
           nohup python3 tests/server.py >/dev/null 2>&1 &
           sleep 2
           python3 tests/mcp.py build/Transfuse.app/Contents/MacOS/transfuse
