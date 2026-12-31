@@ -16,6 +16,7 @@ import urllib.parse
 challenges = {}
 clients = {}
 seen = []
+flaky_hits = {}
 
 
 def md5(text):
@@ -141,6 +142,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             seen.append("STREAM closed")
 
     def answer(self):
+        global flaky_hits
         # A client that uses this server as its proxy asks for a whole address.
         if self.path.startswith("http://"):
             host, _, path = self.path[7:].partition("/")
@@ -183,6 +185,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             extra["Set-Cookie"] = "sid=c1; Path=/; HttpOnly"
         elif self.path == "/account":
             status = 200 if "sid=c1" in (self.headers.get("Cookie") or "") else 401
+        elif self.path == "/flow/login":
+            out = b'{"data":{"token":"tok-1"}}'
+        elif self.path in ("/flow/items", "/flow/items/7"):
+            if self.headers.get("Authorization") != "Bearer tok-1":
+                status, out = 401, b'{"error":"who are you"}'
+            elif self.path == "/flow/items" and self.command == "POST":
+                status, out = 201, b'{"data":{"id":7,"name":"widget"}}'
+            else:
+                out = b'{"data":{"id":"7","items":[1,2,3],"kind":"widget","empty":""}}'
+        elif self.path.startswith("/flow/flaky"):
+            flaky_hits[self.path] = flaky_hits.get(self.path, 0) + 1
+            if flaky_hits[self.path] == 1:
+                status, out = 500, b'{"error":"try again"}'
+            else:
+                out = b'{"ok":true}'
+        elif self.path == "/flow/fail":
+            status, out = 500, b'{"error":"nope"}'
         elif self.path == "/digest":
             sent = dict((a, b or c) for a, b, c in re.findall(r'(\w+)=(?:"([^"]*)"|([^\s,]+))', self.headers.get("Authorization") or ""))
             want = md5(":".join([md5("ann:test:p w"), "n1", sent.get("nc", ""), sent.get("cnonce", ""), "auth", md5(self.command + ":/digest")]))

@@ -1,5 +1,3 @@
-/// What a reply has to be like, for example `status is 200` or `data.id exists`. A request says so in lines
-/// among its headers, such as `# @check status is 200`, which aren't sent.
 namespace transfuse
 
 priv const CHECK: str = "# @check"
@@ -8,7 +6,6 @@ priv const CHECK: str = "# @check"
 @derive(Eq)
 pub struct Judged { text: str, why: str = "" }
 
-/// The check in a line of the headers.
 priv fn check_on(line: str) -> Option<str> {
     if line == CHECK { return .Some("") }
     if line.starts_with("$CHECK ") { .Some(line[CHECK.len() + 1..line.len()].clone()) } else { .None }
@@ -41,25 +38,59 @@ pub fn read_check(text: str) -> Option<(str, str, str)> {
     let first = t.len()
     let how = ""
     // The first of these words counts, so the value can have them too. `is not` comes before `is`.
-    for word in ["is not", "is", "contains", "above", "below"] {
+    for (word, name) in [(" is not empty", "not empty"), (" is empty", "empty"), (" exists", "exists")] {
+        if t.ends_with(word) && t.len() > word.len() {
+            let at = t.len() - word.len()
+            if at < first { first = at; how = name.clone() }
+        }
+    }
+    for word in ["does not contain", "is not one of", "is one of", "is not a", "is a", "is not an", "is an", "is not", "is", "contains", "above", "below", "has"] {
         if (try t.find(" $word ")) is .Ok(i) && i < first { first = i; how = word.clone() }
     }
-    let want = ""
-    if how.is_empty() {
-        if !t.ends_with(" exists") { return .None }
-        first = t.len() - 7
-        how = "exists"
-    } else {
-        want = t[first + how.len() + 2..t.len()].trim().clone()
-        if how == "is" && want == "missing" { how = "missing" }
-        if want.len() > 1 && want.starts_with("\"") && want.ends_with("\"") { want = want[1..want.len() - 1].clone() } else if want.is_empty() { return .None }
-    }
+    if how.is_empty() { return .None }
     let what = t[0..first].trim().clone()
-    if what.is_empty() { .None } else { .Some((what, how, want)) }
+    if what.is_empty() { return .None }
+    if how == "exists" || how == "empty" || how == "not empty" { return .Some((what, how, "")) }
+    let want = t[first + how.len() + 2..t.len()].trim().clone()
+    if want.is_empty() { return .None }
+    if how == "is" && want == "missing" { return .Some((what, "missing", "")) }
+    let quoted = want.len() > 1 && want.starts_with("\"") && want.ends_with("\"")
+    let literal = if quoted { want[1..want.len() - 1].clone() } else { want.clone() }
+    if how == "is" || how == "is not" || how == "contains" || how == "does not contain" || how == "above" || how == "below" {
+        if !quoted && (how == "is" || how == "is not") {
+            if literal == "empty" { return .Some((what, if how == "is" { "empty" } else { "not empty" }, "")) }
+        }
+        return .Some((what, how, literal))
+    }
+    .Some((what, how, literal))
 }
 
-/// Looks whether the reply is like the checks say. `asked` has them as they were typed, and `full` with their values
-/// filled in. Those are often secrets, so only the typed ones are shown. Goes after `take`.
+/// Whether a check can be a condition on variables, that is only `var NAME` or `env NAME` look.
+pub fn valid_condition(text: str) -> bool {
+    match read_check(text) {
+        .Some((what, _, _)) => {
+            if what.starts_with("var ") { !what[4..what.len()].trim().is_empty() }
+            else if what.starts_with("env ") { !what[4..what.len()].trim().is_empty() }
+            else { false }
+        }
+        .None => false
+    }
+}
+
+/// Whether a check on variables passes, for `skip if`.
+pub fn holds(text: str, vars: Map<str, str>) -> bool {
+    what_with(text, Reply {}, .None, vars.clone(), false).is_empty()
+}
+
+/// Whether a check can be read, such as `status is 503`.
+pub fn valid_check(text: str) -> bool { read_check(text) is .Some(_) }
+
+/// Whether a check on a reply passes, for `retry ... if`.
+pub fn reply_holds(text: str, r: Reply, vars: Map<str, str>) -> bool {
+    let read: Option<std.json.Value> = try std.json.decode_value_bytes(r.body, 200)
+    what_with(text, r, read, vars, true).is_empty()
+}
+
 pub fn Carry.judge(mut c: Carry, asked: str, full: str, r: Reply) {
     c.checks = []
     c.expected = false
@@ -76,43 +107,148 @@ pub fn Carry.judge(mut c: Carry, asked: str, full: str, r: Reply) {
     }
 }
 
-/// Whether nobody has to look at a reply. A check that says which status is right decides about that.
 pub fn Carry.well(c: Carry, status: i64) -> bool { (went_well(status) || (status > 0 && c.expected)) && c.miss.is_empty() }
 
-/// How many checks there were, if all of them went well.
 pub fn Carry.passed(c: Carry) -> str {
     if c.checks.is_empty() || !c.miss.is_empty() { "" } else if c.checks.len() == 1 { "1 check passed" } else { "${c.checks.len()} checks passed" }
 }
 
+/// A value from a reply or a row is marked with a byte in front of it, which isn't part of it.
+priv fn unmarked(value: str) -> str {
+    if !value.is_empty() && (value.byte(0) == 1 || value.byte(0) == 2) { value[1..value.len()].clone() } else { value.clone() }
+}
+
+priv fn lookup_var(vars: Map<str, str>, name: str) -> Option<str> {
+    let key = name.trim().clone()
+    if key.is_empty() { return .None }
+    match vars.lookup(key) { .Some(value) => .Some(unmarked(value.clone())), .None => .None }
+}
+
+/// Puts values in the right side of a check on variables.
+priv fn fill_want(text: str, vars: Map<str, str>) -> str {
+    let out = text.clone()
+    if !out.contains("{{") { return out }
+    for name in vars.keys() {
+        let .Some(value) = vars.lookup(name) else { continue }
+        let key = "{{${name.clone()}}}"
+        out = out.replace(key, unmarked(value.clone()))
+    }
+    out
+}
+
+/// The name of the kind of a JSON value.
+priv fn kind_of(v: std.json.Value) -> str {
+    if v.is_null() { "null" }
+    else if v.is_bool() { "boolean" }
+    else if v.is_number() { "number" }
+    else if v.is_str() { "string" }
+    else if v.is_array() { "array" }
+    else if v.is_object() { "object" }
+    else { "other" }
+}
+
+priv fn is_type(name: str) -> bool {
+    name == "number" || name == "string" || name == "boolean" || name == "null" || name == "array" || name == "object"
+}
+
+/// The kind of the value of a subject, when the request looks at a JSON value or a variable.
+priv fn typed_kind(what: str, got: str, read: Option<std.json.Value>, reply: bool, json: bool) -> str {
+    if what == "status" || what == "time" { "number" }
+    else if what.starts_with("var ") || what.starts_with("env ") || header_of(what) is .Some(_) { "string" }
+    else if what == "body" {
+        let read_body: Option<std.json.Value> = try std.json.decode_value_bytes(std.bytes.of_str(got), 40)
+        match read_body { .Some(v) => kind_of(v), .None => "string" }
+    } else if json && reply && read is .Some(v) {
+        match at_path(v.clone(), what) { .Some(item) => kind_of(item), .None => "missing" }
+    } else { "string" }
+}
+
+priv fn array_len(what: str, got: str, read: Option<std.json.Value>, reply: bool, json: bool) -> Option<u64> {
+    let v: Option<std.json.Value> = .None
+    if (json && reply) && read is .Some(body) { v = at_path(body.clone(), what) }
+    else if what == "body" { v = try std.json.decode_value_bytes(std.bytes.of_str(got), 40) }
+    else { v = try std.json.decode_value_bytes(std.bytes.of_str(got), 40) }
+    match v {
+        .Some(item) => if item.is_array() || item.is_object() || item.is_str() { .Some(item.len()) } else { .None }
+        .None => .None
+    }
+}
+
 priv fn what_is_wrong(check: str, r: Reply, read: Option<std.json.Value>) -> str {
-    let .Some((what, how, want)) = read_check(check) else { return "Write it like: status is 200, or data.id exists." }
+    what_with(check, r, read, Map.new<str, str>(), true)
+}
+
+priv fn what_with(check: str, r: Reply, read: Option<std.json.Value>, vars: Map<str, str>, reply: bool) -> str {
+    let .Some((what, how, raw)) = read_check(check) else { return "Write it like: status is 200, or data.id exists." }
+    let want = if reply { raw.clone() } else { fill_want(raw.clone(), vars.clone()) }
     let open = left_in(want)
     if !open.is_empty() { return "{{${open[0]}}} has no value." }
+    let var_look = what.starts_with("var ") || what.starts_with("env ")
+    let json = reply && !var_look && !(what == "status" || what == "time" || what == "body" || header_of(what) is .Some(_))
+    if !reply && !var_look { return "Use var NAME or env NAME." }
+    if how == "is a" || how == "is an" || how == "is not a" || how == "is not an" {
+        if !is_type(want.clone()) { return "$want isn't a kind of value. Use number, string, boolean, null, array or object." }
+    }
     let got: Option<str> = .None
-    if what == "status" { got = .Some("${r.status}") }
-    else if what == "time" { got = .Some("${r.micros / 1000}") }
-    else if what == "body" { got = .Some(std.text.from_utf8_lossy(r.body)) }
-    else if header_of(what) is .Some(name) { let value = r.header(name); if !value.is_empty() { got = .Some(value) } }
-    else if read is .Some(v) { got = dig(v, what) }
-    else { return "The reply isn't JSON." }
-    let .Some(got) = got else { return if how == "missing" || how == "is not" || (how == "is" && want == "null") { "" } else { "It isn't there." } }
+    if what == "status" && reply { got = .Some("${r.status}") }
+    else if what == "time" && reply { got = .Some("${r.micros / 1000}") }
+    else if what == "body" && reply { got = .Some(std.text.from_utf8_lossy(r.body)) }
+    else if header_of(what) is .Some(name) && reply { let value = r.header(name); if !value.is_empty() { got = .Some(value) } }
+    else if var_look {
+        let name = if what.starts_with("var ") { what[4..what.len()].clone() } else { what[4..what.len()].clone() }
+        got = lookup_var(vars.clone(), name)
+    }
+    else if json { match read { .Some(v) => got = dig(v, what), .None => return "The reply isn't JSON." } }
+    // A missing value is the answer for a few comparisons, and a failure for the others.
+    if got is .None {
+        let ok = how == "missing" || how == "is not" || how == "does not contain" || how == "is not one of"
+            || ((how == "is" || how == "is a" || how == "is an") && want == "null")
+            || ((how == "is not a" || how == "is not an") && want != "null")
+        if ok { return "" }
+        return "It isn't there."
+    }
+    let .Some(g) = got else { return "It isn't there." }
+    if how == "missing" { return if g.is_empty() { "It isn't there." } else { "It is $g." } }
+    if how == "exists" { return "" }
     let good = match how {
-        "exists" => true
-        "missing" => false
-        "is" => got == want
-        "is not" => got != want
-        "contains" => got.contains(want)
+        "is" => g == want
+        "is not" => g != want
+        "contains" => g.contains(want.clone())
+        "does not contain" => !g.contains(want.clone())
+        "empty" => g.is_empty()
+        "not empty" => !g.is_empty()
+        "is one of" | "is not one of" => {
+            let found = false
+            for part in want.split(",") {
+                let p = part.trim().clone()
+                let p = if p.len() > 1 && p.starts_with("\"") && p.ends_with("\"") { p[1..p.len() - 1].clone() } else { p }
+                if p == g { found = true }
+            }
+            if how == "is one of" { found } else { !found }
+        }
+        "is a" | "is an" | "is not a" | "is not an" => {
+            let kind = typed_kind(what.clone(), g.clone(), read, reply, json)
+            if kind == "missing" { false } else if how == "is a" || how == "is an" { kind == want } else { !(kind == want) }
+        }
+        "has" => {
+            let w = want.trim().clone()
+            let body = if w.ends_with(" items") { w[0..w.len() - 6].trim().clone() } else { w }
+            let n: Option<u64> = try std.num.parse_u64(body)
+            match n {
+                .Some(n) => match array_len(what.clone(), g.clone(), read, reply, json) { .Some(have) => have == n, .None => false }
+                .None => return "Write it like: data.items has 3 items."
+            }
+        }
         _ => {
-            let a: Option<f64> = try std.num.parse_f64(got.trim())
-            let b: Option<f64> = try std.num.parse_f64(want)
+            let a: Option<f64> = try std.num.parse_f64(g.trim())
+            let b: Option<f64> = try std.num.parse_f64(want.clone())
             if b is .None { return "$want isn't a number." }
             if a is .Some(a) && b is .Some(b) { if how == "above" { a > b } else { a < b } } else { false }
         }
     }
     if good { return "" }
-    // This also goes to the log of a CI job.
     if what == "body" || is_secret(what) { return "It is something else." }
-    let shown = got.replace("\r", " ").replace("\n", " ")
+    let shown = g.replace("\r", " ").replace("\n", " ")
     if shown.len() > 80 { shown = "${shown[0..std.text.floor_char_boundary(shown, 80)]}..." }
     if shown.is_empty() { "It is empty." } else { "It is $shown." }
 }

@@ -124,9 +124,9 @@ test "the mouse and the keyboard work every part of the window" {
         assert r.s.body.text == "[1]\nok"
 
         // Open a saved request, then delete it with two clicks.
-        r.click(70.0, SIDE_TOP + 16.0)
+        r.click(70.0, SIDE_TOP + 54.0)
         assert r.s.url == "" && r.s.saved.len() == 1
-        r.click(116.0, SIDE_TOP + 94.0)
+        r.click(116.0, SIDE_TOP + 132.0)
         assert r.s.url == "a.test/x" && r.s.body.text == "[1]\nok"
         r.click(965.0, 26.0)
         assert r.s.sure
@@ -183,19 +183,19 @@ test "an import brings its environments, and one of them is used" {
 
         // The folder is open. Close it and open it again.
         assert lines(r.s).len() == 3
-        r.click(100.0, SIDE_TOP + 94.0)
+        r.click(100.0, SIDE_TOP + 132.0)
         assert lines(r.s).len() == 1
-        r.click(100.0, SIDE_TOP + 94.0)
-        r.click(100.0, SIDE_TOP + 94.0 + 29.0)
+        r.click(100.0, SIDE_TOP + 132.0)
+        r.click(100.0, SIDE_TOP + 132.0 + 29.0)
         assert r.s.name == "Shop/Form"
-        r.click(209.0, SIDE_TOP + 94.0)
+        r.click(209.0, SIDE_TOP + 132.0)
         assert r.s.name == "Shop/" && r.s.open is .None && r.s.unfolded == ["Shop"]
 
         // Search, and open what is found.
-        r.click(100.0, SIDE_TOP + 52.0)
+        r.click(100.0, SIDE_TOP + 90.0)
         r.type_text("get")
         assert lines(r.s).len() == 3
-        r.click(100.0, SIDE_TOP + 94.0 + 58.0)
+        r.click(100.0, SIDE_TOP + 132.0 + 58.0)
         assert r.s.name == "Shop/People/Get"
 
         // Edit the environment, its name and then the folder's values.
@@ -371,7 +371,7 @@ test "a folder is run with two clicks, and a click opens a request" {
     provide { std.sys.MemFs } {
         for name in ["A/one", "A/B/two", "Other", "AB/no"] { transfuse.save("/box", name, transfuse.Request { url: "{{x}}/${transfuse.split_name(name).1}" })? }
         let r = rig()
-        r.click(178.0, SIDE_TOP + 94.0)
+        r.click(178.0, SIDE_TOP + 132.0)
         assert r.s.run.dir == "A" && r.s.run.steps.len() == 2 && !r.s.run.on && !r.s.sending
         r.click(1088.0, 159.0)
         assert r.s.run.on
@@ -503,11 +503,11 @@ test "the history, the settings and the top of the window work with the mouse" {
         r.click(40.0, 740.0 - 24.0)
         assert r.s.on_past
         // The newest is the first, under its day.
-        r.click(116.0, SIDE_TOP + 117.0)
+        r.click(116.0, SIDE_TOP + 155.0)
         assert r.s.url == "b.test/y" && r.s.open is .None
-        r.click(100.0, SIDE_TOP + 52.0)
+        r.click(100.0, SIDE_TOP + 90.0)
         r.type_text("a.test")
-        r.click(116.0, SIDE_TOP + 117.0)
+        r.click(116.0, SIDE_TOP + 155.0)
         assert r.s.url == "a.test/x"
         r.click(40.0, 740.0 - 24.0)
         assert !r.s.on_past && r.s.find == ""
@@ -1182,5 +1182,104 @@ test "a reply is shown laid out, as it came and as bytes" {
         // A gRPC reply is JSON that the app wrote.
         r.s.arrived(transfuse.Reply { status: 200, rpc: "0 OK", body: std.bytes.of_str("{}") })
         assert !r.s.has_looks()
+    }
+}
+
+test "the Runner tab opens flows, edits their file, and runs loops, skip and cleanup" {
+    provide { std.sys.MemFs } {
+        transfuse.save("/box", "Shop/A", transfuse.Request { url: "a.test/a", headers: "# @check status is 200" })?
+        transfuse.save("/box", "Shop/B", transfuse.Request { url: "a.test/b", headers: "# @check status is 200" })?
+        transfuse.save("/box", "Shop/Clean", transfuse.Request { url: "a.test/clean", headers: "# @check status is 200" })?
+        transfuse.replace_file(transfuse.flow_path("/box", "Shop"), "Shop/A\nShop/B retry 1 every 10ms\nShop/Clean cleanup\n")?
+        let r = rig()
+        assert !r.s.runner_side && r.s.flows == ["Shop"]
+        // The tabs at the top of the sidebar switch to Runner, which opens the first flow.
+        r.click(178.0, SIDE_TOP + 14.0)
+        assert r.s.runner_side && r.s.flow_name == "Shop" && r.s.flow_plan.steps.len() == 3 && r.s.flow_plan.cleanup_from == 2
+        r.w.invalidate()
+        r.frame()
+        assert r.s.flow_code.text.starts_with("Shop/A")
+        // Editing the flow in its pane saves the file and reads the plan again.
+        tell(mut r.s, .Act { which: .Flow, act: .Insert { text: "# edit\n" }, pane: transfuse.Pane {} })
+        let saved = transfuse.read_text(transfuse.flow_path("/box", "Shop")) ?? ""
+        assert saved.starts_with("# edit\n")
+        // A failed try retries, and cleanup runs last.
+        transfuse.replace_file(transfuse.flow_path("/box", "Shop"), "Shop/A\nShop/B retry 1 every 10ms\nShop/Clean cleanup\n")?
+        tell(mut r.s, .OpenFlow("Shop"))
+        tell(mut r.s, .FlowStart)
+        r.s.step()
+        assert r.s.flow_running && r.s.sending && r.s.outbox is .Some(q)
+        r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        r.s.step()
+        assert r.s.flow_outcomes[0].state == transfuse.PASSED && r.s.sending && r.s.outbox is .Some(q2) && q2.url == "a.test/b"
+        r.s.arrived(transfuse.Reply { status: 500, body: std.bytes.of_str("{}") })
+        assert r.s.flow_outcomes[1].state == transfuse.FAILED && r.s.flow_running && r.s.flow_attempts == 1
+        r.s.step_at(100)
+        assert !r.s.sending && r.s.flow_running
+        r.s.step_at(130)
+        assert r.s.sending && r.s.flow_attempts == 2
+        r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        r.s.step()
+        assert r.s.sending && r.s.outbox is .Some(q3) && q3.url == "a.test/clean"
+        r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        assert !r.s.flow_running && !r.s.sending && r.s.flow_all.len() == 3 && r.s.flow_outcomes[1].attempts == 2
+
+        // A loop, a skipped step from skip if, and cleanup at the end.
+        transfuse.replace_file(transfuse.flow_path("/box", "Shop"), "Shop/A loop 2\nShop/B skip if var nope is missing\nShop/Clean cleanup\n")?
+        tell(mut r.s, .OpenFlow("Shop"))
+        assert r.s.flow_code.text == "Shop/A loop 2\nShop/B skip if var nope is missing\nShop/Clean cleanup\n"
+        assert r.s.flow_plan.trouble == ""
+        assert r.s.flow_plan.steps.len() == 4 && r.s.flow_plan.steps[0].of == 2 && r.s.flow_plan.cleanup_from == 3
+        tell(mut r.s, .FlowStart)
+        r.s.step(); r.s.arrived(transfuse.Reply { status: 200 })
+        r.s.step(); r.s.arrived(transfuse.Reply { status: 200 })
+        r.s.step()
+        assert r.s.flow_outcomes[2].state == transfuse.SKIPPED && r.s.flow_outcomes[2].skip == "condition is true" && r.s.sending && r.s.outbox is .Some(q4) && q4.url == "a.test/clean"
+        r.s.arrived(transfuse.Reply { status: 200 })
+        let states: Vec<u64> = []
+        for o in r.s.flow_outcomes { states.push(o.state) }
+        assert !r.s.flow_running && states == [transfuse.PASSED, transfuse.PASSED, transfuse.SKIPPED, transfuse.PASSED] && r.s.flow_outcomes[1].round == 2 && r.s.flow_outcomes[1].of == 2
+
+        // A failed step stops the rest, cleanup still runs, and Resume tries from the failure.
+        transfuse.replace_file(transfuse.flow_path("/box", "Shop"), "Shop/A\nShop/B\nShop/Clean cleanup\n")?
+        tell(mut r.s, .OpenFlow("Shop"))
+        tell(mut r.s, .FlowStart)
+        r.s.step(); r.s.arrived(transfuse.Reply { status: 500, body: std.bytes.of_str("{}") })
+        assert r.s.flow_outcomes[0].state == transfuse.FAILED
+        r.s.step()
+        assert r.s.flow_outcomes[1].state == transfuse.SKIPPED && r.s.flow_outcomes[1].skip == "stopped after a failure" && r.s.sending && r.s.outbox is .Some(q5) && q5.url == "a.test/clean"
+        r.s.arrived(transfuse.Reply { status: 200 })
+        assert !r.s.flow_running && r.s.flow_all.len() == 3 && r.s.flow_outcomes[0].state == transfuse.FAILED
+        tell(mut r.s, .FlowResume)
+        r.s.step()
+        assert r.s.flow_running && r.s.flow_at == 0 && r.s.sending && r.s.outbox is .Some(q6) && q6.url == "a.test/a"
+        r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        r.s.step(); r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        r.s.step(); r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        assert !r.s.flow_running && r.s.flow_all.len() == 3
+        let again: Vec<u64> = []
+        for o in r.s.flow_outcomes { again.push(o.state) }
+        assert again == [transfuse.PASSED, transfuse.PASSED, transfuse.PASSED]
+
+        // Iterations run the whole flow again with fresh saved values.
+        transfuse.replace_file(transfuse.flow_path("/box", "Shop"), "Shop/A\nShop/Clean cleanup\n")?
+        tell(mut r.s, .OpenFlow("Shop"))
+        tell(mut r.s, .FlowIter(true))
+        tell(mut r.s, .FlowStart)
+        assert r.s.flow_total == 2
+        for _ in 0..2 {
+            r.s.step(); r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+            r.s.step(); r.s.arrived(transfuse.Reply { status: 200, body: std.bytes.of_str("{}") })
+        }
+        assert !r.s.flow_running && r.s.flow_all.len() == 4 && r.s.flow_all[0].iteration == 1 && r.s.flow_all[3].iteration == 2
+
+        // A bad line is shown with its line, and Start does nothing until it is fixed.
+        transfuse.replace_file(transfuse.flow_path("/box", "Bad"), "Shop/A\nNope\n")?
+        tell(mut r.s, .OpenFlow("Bad"))
+        assert r.s.flow_plan.line == 2 && r.s.flow_plan.trouble.contains("Nope")
+        tell(mut r.s, .FlowStart)
+        assert !r.s.flow_running
+        r.w.invalidate()
+        r.frame()
     }
 }

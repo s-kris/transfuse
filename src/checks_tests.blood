@@ -63,3 +63,14 @@ test "events are read however they come in" {
         assert out == want && e.count == 3
     }
 }
+
+test "checks compare kinds, lists and more" {
+    for good in ["n is a number", "n is not a string", "list is an array", "list has 1 items", "list[0].name is a string", "empty is empty", "n is one of 4, 5, 6", "n is not one of 1, 2", "body does not contain zzz", "header ETag does not contain x", "none is a null", "nope is not a number", "empty is a string"] {
+        assert why(good) == ""
+    }
+    for bad in ["n is a string", "list has 2 items", "n is one of 1, 2", "n is an object", "n has 2 items", "empty is not empty", "n is not a number", "body does not contain Ada", "nope is a number"] {
+        assert why(bad) != ""
+    }
+    assert why("n is a banana").contains("isn't a kind")
+    assert why("list has x items").contains("data.items has 3 items")
+}

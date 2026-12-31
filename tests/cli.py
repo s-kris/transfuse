@@ -107,6 +107,88 @@ lines = out.splitlines()
 assert code == 1 and lines[0].startswith("ok    row 1  200  GET  Rows/Get") and lines[1].startswith("FAIL  row 2  418") and lines[2].startswith("ok    row 3  200"), out
 assert lines[3] == "3 requests for 3 rows, 1 failed. Environment: Local", out
 
+# Flows are files in Flows/: they say the order, retry, skip, loop and cleanup.
+put(box + "/Chain/1 Login.http", "GET {{host}}/flow/login\n# @set token = data.token\n# @check status is 200\n# @check data.token is a string\n\n")
+put(box + "/Chain/2 Make.http", "POST {{host}}/flow/items\nAuthorization: Bearer {{token}}\n# @set id = data.id\n# @check status is 201\n# @check data.id is one of 6, 7\n# @check data.id above 0\n# @check data.id is a number\n\n")
+put(box + "/Chain/3 Read.http", "GET {{host}}/flow/items/{{id}}\nAuthorization: Bearer {{token}}\n# @check status is 200\n# @check data.items has 3 items\n# @check data.kind is one of widget, gadget\n# @check data.kind does not contain z\n# @check data.empty is empty\n# @check data.id is a string\n\n")
+put(box + "/Chain/0 Clean.http", "GET {{host}}/flow/items/7\nAuthorization: Bearer {{token}}\n# @check status is 200\n\n")
+put(box + "/Flows/Chain.flow", "# the end-to-end flow\nChain/0 Clean cleanup\nChain/1 Login\nChain/2 Make retry 2 every 20ms\nChain/3 Read\n")
+code, out, err = run("run", "Flows/Chain")
+lines = out.splitlines()
+assert code == 0 and not err and len(lines) == 5, out + err
+assert lines[0].startswith("ok    200  GET  Chain/1 Login  ") and lines[1].startswith("ok    201  POST  Chain/2 Make  "), out
+assert lines[2].startswith("ok    200  GET  Chain/3 Read  ") and lines[3].startswith("ok    200  GET  Chain/0 Clean  "), out
+assert lines[4] == "4 requests, 0 failed. Environment: Local", out
+
+put(box + "/Fail/1 Bad.http", "GET {{host}}/flow/fail\n# @check status is 200\n\n")
+put(box + "/Fail/2 Next.http", "GET {{host}}/teapot\n\n")
+put(box + "/Fail/3 Clean.http", "GET {{host}}/teapot\n# @check status is 418\n\n")
+put(box + "/Flows/Fail.flow", "Fail/3 Clean cleanup\nFail/1 Bad\nFail/2 Next\n")
+code, out, err = run("run", "Flows/Fail")
+lines = out.splitlines()
+assert code == 1 and lines[0].startswith("FAIL  500  GET  Fail/1 Bad") and lines[1].startswith("skip  ---  GET  Fail/2 Next  stopped after a failure"), out + err
+assert lines[2].startswith("ok    418  GET  Fail/3 Clean") and "3 requests, 1 failed, 1 skipped" in lines[3], out
+
+put(box + "/Retry/Flaky.http", "GET {{host}}/flow/flaky/a\n# @check status is 200\n\n")
+put(box + "/Retry/Other.http", "GET {{host}}/flow/flaky/b\n# @check status is 200\n\n")
+put(box + "/Retry/Third.http", "GET {{host}}/flow/flaky/c\n# @check status is 200\n\n")
+put(box + "/Flows/Retry.flow", "Retry/Flaky retry 2 every 20ms\n")
+code, out, err = run("run", "Flows/Retry")
+lines = out.splitlines()
+assert code == 0 and lines[0].startswith("ok    200  GET  Retry/Flaky  ") and "(2 tries)" in lines[0] and lines[1].startswith("1 request, 0 failed"), out + err
+# A retry only for another status does not try again.
+put(box + "/Flows/RetryIf.flow", "Retry/Other retry 2 every 20ms if status is 503\n")
+code, out, err = run("run", "Flows/RetryIf")
+assert code == 1 and "(2 tries)" not in out and "1 request, 1 failed" in out, out + err
+# A retry that matches the failed reply tries again.
+put(box + "/Flows/RetryIf2.flow", "Retry/Third retry 2 every 20ms if status is 500\n")
+code, out, err = run("run", "Flows/RetryIf2")
+assert code == 0 and "(2 tries)" in out and "1 request, 0 failed" in out, out + err
+
+put(box + "/SkipIf/One.http", "GET {{host}}/teapot\n# @check status is 418\n\n")
+put(box + "/Flows/SkipIf.flow", "SkipIf/One skip if env host contains localhost\n")
+code, out, err = run("run", "Flows/SkipIf")
+lines = out.splitlines()
+assert code == 0 and lines[0].startswith("skip  ---  GET  SkipIf/One  ") and "1 request, 0 failed, 1 skipped" in lines[1], out + err
+
+put(box + "/Loop/Ping.http", "GET {{host}}/users\n# @check status is 200\n\n")
+put(box + "/Loop/Again.http", "GET {{host}}/users\n# @check status is 200\n\n")
+put(box + "/Flows/Loop.flow", "Loop/Ping loop 2\nloop 2\n  Loop/Again\nend\n")
+code, out, err = run("run", "Flows/Loop")
+lines = out.splitlines()
+assert code == 0 and len(lines) == 5, out + err
+assert lines[0].startswith("ok    200  GET  Loop/Ping (1/2)  ") and lines[1].startswith("ok    200  GET  Loop/Ping (2/2)  "), out
+assert lines[2].startswith("ok    200  GET  Loop/Again (1/2)  ") and lines[3].startswith("ok    200  GET  Loop/Again (2/2)  "), out
+assert lines[4].startswith("4 requests, 0 failed"), out
+
+put(box + "/Iter/One.http", "GET {{host}}/teapot\n# @check status is 418\n\n")
+code, out, err = run("run", "Iter", "--iterations", "2")
+lines = out.splitlines()
+assert code == 0 and lines[0].startswith("ok    iteration 1  418  GET  Iter/One") and lines[1].startswith("ok    iteration 2  418  GET  Iter/One"), out + err
+assert lines[2] == "2 requests for 2 iterations, 0 failed. Environment: Local", out
+
+xml = os.path.join(home, "out.xml")
+js = os.path.join(home, "out.json")
+code, out, err = run("run", "Flows/Chain", "--report", xml)
+assert code == 0 and "Report saved" in out and 'tests="4"' in open(xml).read() and 'failures="0"' in open(xml).read(), out + err
+assert "tok-1" not in open(xml).read()
+code, out, err = run("run", "Flows/Fail", "--report", js)
+assert code == 1 and '"failed": 1' in open(js).read() and '"skipped": 1' in open(js).read() and "tok-1" not in open(js).read(), out + err
+for words in [["run", "Flows/Chain", "--report", "x.txt"], ["run", "Flows/Chain", "--iterations", "0"], ["run", "Flows/Chain", "--iterations", "2", "--data", "d.csv"], ["run", "Flows/Chain", "--delay", "soon"], ["run", "Flows/Chain", "--stop-on-failure"]]:
+    code, out, err = run(*words)
+    assert code == 2 and not out and "transfuse --help" in err, (words, code, out, err)
+
+put(box + "/BadFlow/1 A.http", "GET {{host}}/users\n\n")
+put(box + "/Flows/Bad.flow", "BadFlow/1 A\nNope\n")
+code, out, err = run("run", "Flows/Bad")
+assert code == 2 and not out and "Line 2 of Bad" in err and "Nope" in err, (code, out, err)
+put(box + "/Flows/Open.flow", "loop 2\nBadFlow/1 A\n")
+code, out, err = run("run", "Flows/Open")
+assert code == 2 and "no `end`" in err, (code, out, err)
+put(box + "/Flows/Wink.flow", "BadFlow/1 A wink\n")
+code, out, err = run("run", "Flows/Wink")
+assert code == 2 and "wink" in err, (code, out, err)
+
 # A folder that came with a Git repository, without ~/Transfuse.
 put(other + "/In/Get.http", "GET http://localhost:8765/users\n\n")
 code, out, err = run("run", "In", "--dir", "api", cwd=home + "/repo")

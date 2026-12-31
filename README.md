@@ -249,6 +249,33 @@ The list shows each row when it is done, with the requests that failed in it. Cl
 - The requests of these runs aren't kept in the history, because they would push everything else out.
 - A column can be part of the path of a file that is uploaded, such as `@/Users/ada/{{photo}}`. Use only data files that you trust for that.
 
+## Run a flow
+
+A flow is a plain text file in `Flows/` in your requests folder, such as `Flows/Shop.flow`. It says which requests to send, in order, and how they retry, skip, loop and clean up. Requests stay normal files, with their [checks](#check-a-reply) and [saved values](#use-a-value-from-a-reply).
+
+```
+# Shop end to end
+Shop/1 Login
+Shop/2 Make   retry 3 every 500ms
+Shop/3 Read   skip if var token is missing
+Shop/5 Ping   loop 3
+Shop/4 Extra  retry 2 every 20ms if status is 503
+loop 2
+  Shop/6 Check
+end
+Shop/0 Clean  cleanup
+```
+
+- **A line** names a request, as it is in the list. Steps run from top to bottom, so the order in the file is the chain.
+- **`retry 3 every 500ms`** tries a failed step again, up to 3 more times. Add **`if <check>`** to try again only when the reply is like that, such as `if status is 503`.
+- **`skip if <check>`** skips a step when the check holds, for example `skip if var token is missing`. It looks at saved values with `var NAME` and environment or folder values with `env NAME`. A skipped step is not a failure, and the flow goes on.
+- **`loop 3`** after a request runs that step 3 times. A `loop 3` on its own line, with `end` after its steps, runs those steps 3 times. Loops can't be inside one another.
+- **`cleanup`** marks a step that runs after all the others, in the order they are written, and also after a failure. Its result counts.
+- If a step fails after its retries, the rest of the flow is skipped and not sent. Cleanup steps still run. Stop in the window ends the run without cleanup.
+- A line that names a request that isn't there, or a word that isn't part of a flow, is shown with its line number before anything is sent.
+
+In the window, the left bar has two tabs, **Requests** and **Runner**. Requests is the list of saved requests and folders. Runner lists the files in `Flows/`; click New flow to make one. The flow file is shown on the left of the Runner page and can be edited there; its text is saved as you type. On the right are Iterations, Delay, a data file, Start, and then how each step went. Click a step to see its status, how many tries it took, and what each check said. Resume from first failure sends the failed and skipped steps again with the values already saved. Save JUnit and Save JSON write the report; it has no bodies, headers or values of variables.
+
 ## Mock server
 
 A mock server answers in place of your real API, with replies that you choose. Use it to build an app before the API is ready, or to try an answer that is hard to get, such as an error.
@@ -339,6 +366,11 @@ A check says what the reply of a request has to be like. You need no scripts.
 | `contains @example.com` | has this text in it |
 | `above 5`, `below 500` | is a larger or a smaller number |
 | `exists`, `is missing` | is in the reply, or isn't |
+| `is one of 201, 202` | is one of these; `is not one of` is the opposite |
+| `is a number` | is a number, string, boolean, null, array or object; also `is not a` |
+| `is empty`, `is not empty` | is empty text, or isn't |
+| `has 3 items` | is a list or object with 3 items |
+| `does not contain draft` | doesn't have this text |
 
 - **In a run:** a request with a failed check counts as failed. This also works with a [data file](#run-a-folder-with-a-data-file) and [on the command line](#run-from-the-command-line).
 - **When an error is right:** a status of 400 or higher usually counts as failed. With a check such as `status is 404`, that status counts as good.
@@ -354,9 +386,13 @@ The app is also a command, for a terminal, a CI job or cron. It opens no window 
 ```
 transfuse run Shop                          # a folder
 transfuse run "Shop/List users"             # one request
+transfuse run Flows/Shop                   # a flow: its steps, in order
 transfuse run Shop --env Production         # with an environment
 transfuse run Shop --data users.csv         # once for each row of a file
 transfuse run Shop --dir ./api              # requests from another folder than ~/Transfuse
+transfuse run Shop --iterations 3           # send it 3 times
+transfuse run Shop --delay 200ms            # wait after each request
+transfuse run Shop --report out.xml         # save the result as JUnit XML or .json
 transfuse mock Shop                         # a mock server for a folder
 transfuse --help
 ```
@@ -375,9 +411,11 @@ FAIL  404  GET  Shop/2 List  41 ms
 2 requests, 1 failed. Environment: Local
 ```
 
-- **Exit code:** 0 if everything went well, 1 if a request failed, and 2 if the command itself was wrong, such as a folder that isn't there. A request failed if it got no reply within a minute, a status of 400 or higher, a gRPC status other than 0, a failed [check](#check-a-reply), or a reply without a value that it should [save](#use-a-value-from-a-reply).
+- **Exit code:** 0 if everything went well, 1 if a request failed, and 2 if the command itself was wrong, such as a folder that isn't there or a [flow](#run-a-flow) file with a mistake. A request failed if it got no reply within a minute, a status of 400 or higher, a gRPC status other than 0, a failed [check](#check-a-reply), or a reply without a value that it should [save](#use-a-value-from-a-reply).
+- **Flows:** `transfuse run Flows/Shop` sends the steps of `Flows/Shop.flow` in order. A step that fails stops the rest, and cleanup steps still run. A folder or a request runs as before.
+- **Report:** `--report` writes what came of the run to a file. Its name ends in `.xml` for JUnit XML or `.json` for JSON. It has no bodies, headers or values of variables.
 - **Environment:** without `--env`, it is the one you chose in the window.
-- **Folder or request:** if both have the same name, `Shop` is the request and `Shop/` is the folder.
+- **Folder, request or flow:** if a request and a folder have the same name, `Shop` is the request and `Shop/` is the folder. Write `Flows/Shop` for a flow; `Shop` also finds it when there is no folder or request with that name.
 - **Secrets:** it never prints headers, bodies or addresses. A failed [check](#check-a-reply) prints the one value that it looked at, up to 80 characters. It leaves that out if it is the whole body, or if the name looks like a token or a password. In an error message, it hides values from replies and values whose name looks like a token or a password.
 - **OAuth 2.0:** it can get and renew tokens, but it never opens a browser. A request that needs one fails and says so. Tokens are kept in `.tokens` in the folder with the requests.
 - **Proxy and client certificates:** it uses the ones from Settings. They are read from the folder with the requests, so `--dir` uses that folder's.
@@ -689,7 +727,7 @@ The code of both sides is in [src/update.blood](src/update.blood) and [updates/w
 - Copy as curl leaves out the cookies and the proxy.
 - A reply can be up to 256 MB. Text can be in UTF-8 or in the encoding that the server names, such as `windows-1256`. Replies that aren't text are only shown as [bytes](#look-at-a-reply-in-another-way). To open one in another app, click Save beside Copy and choose where to keep it. Save writes exactly what the server sent, also for JSON that the window lays out.
 - A request body that you type can be up to 9 MB. Files can be larger.
-- It has no sharing, sync or test scripts.
+- It has no sharing, sync or scripts. [Flows](#run-a-flow) and [checks](#check-a-reply) cover tests.
 
 ## How it is made
 

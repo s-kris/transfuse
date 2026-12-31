@@ -1,0 +1,80 @@
+namespace transfuse
+
+priv fn saved(name: str, method: str) -> Saved {
+    Saved { name: name.clone(), request: Request { method: method.clone(), url: "http://a.test", headers: "" } }
+}
+
+priv fn shop() -> Vec<Saved> {
+    let out: Vec<Saved> = []
+    for name in ["Shop/1 Login", "Shop/2 Make", "Shop/3 Read", "Shop/4 Extra", "Shop/5 Ping", "Shop/6 Block", "Shop/0 Clean"] { out.push(saved(name, "GET")) }
+    out
+}
+
+test "a flow file says the order, and how steps retry, skip, loop and clean up" {
+    let text = """
+# Shop end to end
+Shop/1 Login
+Shop/2 Make   retry 3 every 500ms
+Shop/3 Read   skip if var token is missing
+Shop/5 Ping   loop 3
+Shop/4 Extra  retry 2 every 20ms if status is 503
+loop 2
+  Shop/6 Block skip if env host is local
+end
+Shop/0 Clean  cleanup
+"""
+    let p = plan(text, shop())
+    assert p.trouble.is_empty() && p.cleanup_from == 9 && p.steps.len() == 10
+    let names: Vec<str> = []
+    for s in p.steps { names.push(s.name.clone()) }
+    assert names == ["Shop/1 Login", "Shop/2 Make", "Shop/3 Read", "Shop/5 Ping", "Shop/5 Ping", "Shop/5 Ping", "Shop/4 Extra", "Shop/6 Block", "Shop/6 Block", "Shop/0 Clean"]
+    assert p.steps[1].retry.times == 3 && p.steps[1].retry.every_ms == 500 && p.steps[1].retry_if.is_empty()
+    assert p.steps[2].skip_if == "var token is missing"
+    assert p.steps[3].round == 1 && p.steps[3].of == 3 && p.steps[5].round == 3 && p.steps[5].of == 3
+    assert p.steps[6].retry_if == "status is 503" && p.steps[6].retry.every_ms == 20
+    assert p.steps[7].round == 1 && p.steps[7].of == 2 && p.steps[7].skip_if == "env host is local"
+    assert p.steps[9].cleanup && p.steps[9].name == "Shop/0 Clean"
+    // A flow with no loops keeps the order as it is written.
+    let p2 = plan("Shop/1 Login\nShop/0 Clean cleanup\nShop/2 Make\n", shop())
+    assert p2.trouble.is_empty() && p2.cleanup_from == 2 && p2.steps[0].name == "Shop/1 Login" && p2.steps[1].name == "Shop/2 Make" && p2.steps[2].cleanup
+}
+
+test "a bad flow line is reported with its line before anything is sent" {
+    let list = shop()
+    let cases = [("Shop/1 Login\nNope\n", "There is no request named"), ("Shop/1 Login\n\n\nShop/1 Login wink\n", "isn't part of a flow"),
+        ("Shop/1 Login\nShop/2 Make retry 3\n", "retry 3 every 500ms"), ("Shop/1 Login\nShop/2 Make retry 0 every 500ms\n", "retry"),
+        ("Shop/1 Login\nShop/2 Make retry 2 every soon\n", "500ms, 2s or 1m"), ("Shop/1 Login\nShop/3 Read skip if status is 200\n", "var NAME"),
+        ("Shop/1 Login\nShop/5 Ping loop 0\n", "loop"), ("loop 2\nShop/1 Login\n", "no `end`"), ("end\n", "without a `loop`"),
+        ("loop 2\nloop 3\nShop/1 Login\nend\nend\n", "inside one another"), ("loop 2\nShop/0 Clean cleanup\nend\n", "cleanup step"),
+        ("loop 2\nShop/5 Ping loop 2\nend\n", "inside a loop"), ("loop 2\nend\n", "no steps"), ("Shop/2 Make retry 2 every 10ms if\n", "Write a check after"),
+        ("Shop/2 Make retry 2 every 10ms if nope\n", "Write the check")]
+    let wrong = ""
+    for (text, want) in cases {
+        let p = plan(text.clone(), list)
+        if !p.trouble.contains(want) { wrong = "$want => ${p.trouble}" }
+    }
+    assert wrong == ""
+    assert plan("\n\nNope\n", list.clone()).line == 3
+    assert plan("Shop/1 Login\nShop/2 Make retry 2 every 10ms if status is 503\n", list).trouble.is_empty()
+}
+
+test "flows are files in the Flows folder" {
+    provide { std.sys.MemFs } {
+        transfuse.replace_file(flow_path("/box", "Shop"), "Shop/1 Login\n")?
+        transfuse.replace_file(flow_path("/box", "Other"), "Shop/2 Make\n")?
+        assert flow_names("/box") == ["Other", "Shop"]
+        assert flow_named("/box", "Shop") == .Some("Shop")
+        assert flow_named("/box", "Flows/Other") == .Some("Other") && flow_named("/box", "Flows/Shop.flow") == .Some("Shop")
+        assert flow_named("/box", "Nope") is .None && flow_named("/box", "Nope/Shop") is .None
+    }
+}
+
+test "skip if looks at saved and environment values" {
+    let vars = Map.new<str, str>()
+    vars.insert("token", "\u{1}abc")
+    vars.insert("empty", "")
+    assert holds("var token exists", vars.clone()) && holds("var token is abc", vars.clone())
+    assert !holds("var nope exists", vars.clone()) && holds("var nope is missing", vars.clone())
+    assert holds("var token is not empty", vars.clone()) && holds("var token is one of x, abc, y", vars.clone())
+    assert valid_condition("var token exists") && valid_condition("env host is localhost") && !valid_condition("status is 200")
+}

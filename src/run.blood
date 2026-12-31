@@ -5,17 +5,20 @@ pub const USAGE: str = """
     Transfuse sends your saved requests.
 
       transfuse                       opens the window
-      transfuse run NAME [options]    sends a folder or one request
+      transfuse run NAME [options]    sends a folder, a request or a flow
       transfuse mock FOLDER [options] answers with the examples of a folder, for an app you build
       transfuse mcp                   lets AI tools use your requests
 
-    NAME is a folder such as Shop, or a request such as Shop/List.
+    NAME is a folder such as Shop, a request such as Shop/List, or a flow such as Flows/Shop.
 
     Options of run:
-      --env NAME     the environment to use, instead of the one chosen in the window
-      --data FILE    run once for each row of a CSV or JSON file
-      --dir PATH     the folder with the requests, instead of ~/Transfuse
-      --help         shows this
+      --env NAME          the environment to use, instead of the one chosen in the window
+      --data FILE         run once for each row of a CSV or JSON file
+      --dir PATH          the folder with the requests, instead of ~/Transfuse
+      --iterations N      run N times, one after another
+      --delay 200ms       wait this long after each request
+      --report FILE       write what came of it to FILE.xml (JUnit) or FILE.json
+      --help              shows this
 
     Options of mock:
       --port N       the port, instead of 4010
@@ -24,6 +27,7 @@ pub const USAGE: str = """
     The exit code is 0 if everything went well, 1 if a request failed and 2 if the command was wrong.
     A request failed if it got no reply, a status of 400 or higher, a gRPC status
     other than 0, a check that failed, or a reply without a value to save.
+    A flow stops at its first failed step and still runs its cleanup steps.
     """
 
 pub fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) }
@@ -41,6 +45,32 @@ priv fn printable(text: str) -> str {
     out
 }
 
+/// A time such as 200ms, 2s or 1m, in milliseconds.
+priv fn wait_of(text: str) -> Option<u64> {
+    let t = text.trim().clone()
+    if t.is_empty() { return .None }
+    let got: Option<u64> = .None
+    if t.ends_with("ms") {
+        let a: Option<u64> = try std.num.parse_u64(t[0..t.len() - 2].trim())
+        got = a
+    } else if t.ends_with("s") {
+        let a: Option<u64> = try std.num.parse_u64(t[0..t.len() - 1].trim())
+        if a is .Some(v) { got = .Some(v * 1000) }
+    } else if t.ends_with("m") {
+        let a: Option<u64> = try std.num.parse_u64(t[0..t.len() - 1].trim())
+        if a is .Some(v) { got = .Some(v * 60000) }
+    } else {
+        let a: Option<u64> = try std.num.parse_u64(t)
+        got = a
+    }
+    match got { .Some(ms) => if ms <= 600_000 { .Some(ms) } else { .None }, .None => .None }
+}
+
+/// The name a step shows in a line, with its place when a loop runs it more than once.
+fn step_name(name: str, round: u64, of: u64) -> str {
+    if of > 1 { "$name (${round}/${of})" } else { name.clone() }
+}
+
 /// Runs the words after `run`, or after `mock`, and gives the exit code. `exe` is where this app is.
 pub fn run_command(words: Vec<str>, home: str, mock: bool, exe: str) -> u8 needs { Keys, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random, std.sys.Stdio } {
     let folder = home.clone()
@@ -48,36 +78,48 @@ pub fn run_command(words: Vec<str>, home: str, mock: bool, exe: str) -> u8 needs
     let env: Option<str> = .None
     let data = ""
     let port = ""
+    let iterations_text = ""
+    let delay_text = ""
+    let report = ""
     let i: u64 = 0
     while i < words.len() {
         let eq = if words[i].starts_with("--") { words[i].find("=") ?? words[i].len() } else { words[i].len() }
         let word = words[i][0..eq].clone()
         if word == "--help" || word == "-h" { say(USAGE.trim()); return 0 }
         if !word.starts_with("-") {
-            if !target.is_empty() { return wrong("${if mock { "Use one folder" } else { "Run one folder or request" }} at a time. Put a name with spaces in quotes.") }
+            if !target.is_empty() { return wrong("${if mock { "Use one folder" } else { "Run one folder, request or flow" }} at a time. Put a name with spaces in quotes.") }
             target = word
             i += 1
             continue
         }
-        if word != "--env" && word != "--dir" && word != (if mock { "--port" } else { "--data" }) { return wrong("There is no option $word.") }
+        let takes = word == "--env" || word == "--dir" || (if mock { word == "--port" } else { word == "--data" || word == "--iterations" || word == "--delay" || word == "--report" })
+        if !takes { return wrong("There is no option $word.") }
         let value = words[i][std.num.min(eq + 1, words[i].len())..words[i].len()].clone()
         if eq == words[i].len() && i + 1 < words.len() { i += 1; value = words[i].clone() }
         if value.is_empty() { return wrong("$word needs a value.") }
-        match word { "--env" => env = .Some(value), "--data" => data = value, "--port" => port = value, _ => folder = value }
+        match word {
+            "--env" => env = .Some(value), "--data" => data = value, "--port" => port = value
+            "--iterations" => iterations_text = value, "--delay" => delay_text = value, "--report" => report = value
+            _ => folder = value
+        }
         i += 1
     }
-    if target.is_empty() { return wrong(if mock { "Say which folder to use." } else { "Say which folder or request to run." }) }
+    if target.is_empty() { return wrong(if mock { "Say which folder to use." } else { "Say which folder, request or flow to run." }) }
     let there: Option<bool> = try std.sys.Fs.exists(folder)
     let loaded: Option<Vec<Saved>> = try load(folder)
     let .Some(list) = loaded else { return wrong("Could not read $folder.") }
     if there != .Some(true) { return wrong("There is no folder $folder.") }
 
-    // A request wins over a folder with the same name. `Shop/` can only be the folder.
+    // A request wins over a folder with the same name. `Shop/` can only be the folder. A flow is `Flows/Shop` or a name with no folder or request.
     let names: Vec<str> = []
-    for s in list { if !mock && same_name(s.name, target) { names = [s.name.clone()] } }
+    for s in list.clone() { if !mock && same_name(s.name, target) { names = [s.name.clone()] } }
     while target.ends_with("/") { target = target[0..target.len() - 1].clone() }
-    if names.is_empty() { names = in_folder(list, target, !mock) }
-    if names.is_empty() { return wrong("There is no folder ${if mock { "" } else { "or request " }}named $target in $folder.") }
+    if names.is_empty() { names = in_folder(list.clone(), target, !mock) }
+    let flow = ""
+    if !mock && names.is_empty() {
+        match flow_named(folder, target.clone()) { .Some(name) => flow = name, .None => {} }
+    }
+    if flow.is_empty() && names.is_empty() { return wrong("There is no folder${if mock { "" } else { ", request or flow" }} named $target in $folder.") }
     let used = chosen_env(folder)
     if env is .Some(want) {
         used = ""
@@ -85,25 +127,141 @@ pub fn run_command(words: Vec<str>, home: str, mock: bool, exe: str) -> u8 needs
         if used.is_empty() { return wrong("There is no environment named $want in $folder.") }
     }
     if mock { return answer_all(folder, target, used, list, port) }
-    let rows: Vec<Vec<Pair>> = [[]]
-    if !data.is_empty() { match read_data(data) { .Ok(got) => rows = move got, .Err(why) => return wrong(why) } }
 
+    let iterations: u64 = 1
+    if !iterations_text.is_empty() {
+        if !data.is_empty() { return wrong("Use --data or --iterations, not both.") }
+        let n: Option<u64> = try std.num.parse_u64(iterations_text.clone())
+        let .Some(n) = n else { return wrong("--iterations needs a number, such as --iterations 3.") }
+        if n == 0 || n > 1000 { return wrong("--iterations takes from 1 to 1000.") }
+        iterations = n
+    }
+    let delay_ms: u64 = 0
+    if !delay_text.is_empty() {
+        match wait_of(delay_text.clone()) { .Some(ms) => delay_ms = ms, .None => return wrong("--delay takes a time such as 200ms, 2s or 1m.") }
+    }
+    let kind = if report.is_empty() { "" }
+        else if low(report.clone()).ends_with(".xml") { "junit" }
+        else if low(report.clone()).ends_with(".json") { "json" }
+        else { return wrong("The file of --report has to end in .xml or .json.") }
+
+    let sched = Schedule {}
+    if !flow.is_empty() {
+        let text = match read_text(flow_path(folder, flow.clone())) { .Some(t) => t, .None => return wrong("Could not read the flow $flow.") }
+        sched = plan(text, list.clone())
+        if !sched.trouble.is_empty() {
+            let where_ = if sched.line > 0 { "Line ${sched.line} of $flow: " } else { "$flow: " }
+            return wrong("$where_${sched.trouble}")
+        }
+    }
+    let rows: Vec<Vec<Pair>> = []
+    if !data.is_empty() {
+        match read_data(data.clone()) { .Ok(got) => rows = move got, .Err(why) => return wrong(why) }
+    } else {
+        for _ in 0..iterations { rows.push([]) }
+    }
     let first = Carry { env: used.clone(), exe: .Some(exe.clone()) }
-    let sent: u64 = 0
     let bad: u64 = 0
-    for i in 0..rows.len() {
-        let carry = first.with_row(rows[i])
-        for name in names {
-            for s in list {
-                if s.name != name { continue }
-                let (well, line) = run_line(folder, s, mut carry)
-                sent += 1
+    let skipped: u64 = 0
+    let outcomes: Vec<Outcome> = []
+    for r in 0..rows.len() {
+        let carry = first.with_row(rows[r].clone())
+        let stopped = false
+        let prefix = if !data.is_empty() { "row ${r + 1}  " } else if iterations > 1 { "iteration ${r + 1}  " } else { "" }
+        if !flow.is_empty() {
+            for i in 0..sched.steps.len() {
+                let step = sched.steps[i].clone()
+                if !step.skip_if.is_empty() {
+                    let vars = vars_for(folder, step.name.clone(), used.clone(), carry.vals.clone())
+                    if holds(step.skip_if.clone(), vars) {
+                        let o = Outcome {
+                            name: step.name.clone(), method: step.method.clone(), state: SKIPPED, shown: "---",
+                            skip: "condition is true", iteration: r + 1, cleanup: step.cleanup, round: step.round, of: step.of
+                        }
+                        outcomes.push(o)
+                        skipped += 1
+                        say(printable("skip  $prefix---  ${step.method}  ${step_name(step.name.clone(), step.round, step.of)}  skip if condition is true"))
+                        continue
+                    }
+                }
+                if !step.cleanup && stopped {
+                    let o = Outcome {
+                        name: step.name.clone(), method: step.method.clone(), state: SKIPPED, shown: "---",
+                        skip: "stopped after a failure", iteration: r + 1, cleanup: false, round: step.round, of: step.of
+                    }
+                    outcomes.push(o)
+                    skipped += 1
+                    say(printable("skip  $prefix---  ${step.method}  ${step_name(step.name.clone(), step.round, step.of)}  stopped after a failure"))
+                    continue
+                }
+                let item: Option<Saved> = .None
+                for s in list { if s.name == step.name { item = .Some(s.clone()) } }
+                let .Some(item) = item else {
+                    let o = Outcome {
+                        name: step.name.clone(), method: step.method.clone(), state: FAILED, shown: "---",
+                        error: "It was renamed or deleted", attempts: 1, iteration: r + 1, cleanup: step.cleanup, round: step.round, of: step.of
+                    }
+                    outcomes.push(o)
+                    bad += 1
+                    if !step.cleanup { stopped = true }
+                    say(printable("FAIL  $prefix---  ${step.method}  ${step_name(step.name.clone(), step.round, step.of)}  It was renamed or deleted"))
+                    continue
+                }
+                let attempts: u64 = 0
+                let res = Outcome {}
+                while true {
+                    attempts += 1
+                    res = run_once(folder, item, step.retry_if, mut carry)
+                    if res.state == PASSED || attempts > step.retry.times || !res.again { break }
+                    if step.retry.every_ms > 0 { std.sys.Clock.sleep(std.time.millis(step.retry.every_ms.to_i64())) }
+                }
+                res.attempts = attempts
+                res.iteration = r + 1
+                res.cleanup = step.cleanup
+                res.round = step.round
+                res.of = step.of
+                let well = res.state == PASSED
+                if !well {
+                    bad += 1
+                    if !step.cleanup { stopped = true }
+                }
+                let tries = if attempts > 1 { "  (${attempts} tries)" } else { "" }
+                let shown_name = step_name(res.name.clone(), step.round, step.of)
+                let line = if res.status == 0 && res.shown == "---" { "---  ${res.method}  $shown_name  ${res.error}${tries}" }
+                    else { "${res.shown}  ${res.method}  $shown_name  ${time_text(res.micros)}${if res.note.is_empty() { "" } else { "  ${res.note}" }}${tries}" }
+                say(printable("${if well { "ok  " } else { "FAIL" }}  $prefix$line"))
+                outcomes.push(res)
+                if delay_ms > 0 { std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64())) }
+            }
+        } else {
+            for name in names.clone() {
+                let item: Option<Saved> = .None
+                for s in list { if s.name == name { item = .Some(s.clone()) } }
+                let .Some(item) = item else { continue }
+                let res = run_once(folder, item, "", mut carry)
+                res.attempts = 1
+                res.iteration = r + 1
+                res.round = 1
+                res.of = 1
+                let well = res.state == PASSED
                 if !well { bad += 1 }
-                say(printable("${if well { "ok  " } else { "FAIL" }}  ${if data.is_empty() { "" } else { "row ${i + 1}  " }}$line"))
+                let line = if res.status == 0 && res.shown == "---" { "---  ${res.method}  ${res.name}  ${res.error}" }
+                    else { "${res.shown}  ${res.method}  ${res.name}  ${time_text(res.micros)}${if res.note.is_empty() { "" } else { "  ${res.note}" }}" }
+                say(printable("${if well { "ok  " } else { "FAIL" }}  $prefix$line"))
+                outcomes.push(res)
+                if delay_ms > 0 { std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64())) }
             }
         }
     }
-    say(printable("${if sent == 1 { "1 request" } else { "$sent requests" }}${if data.is_empty() { "" } else { " for ${rows.len()} rows" }}, $bad failed. ${if used.is_empty() { "No environment was used." } else { "Environment: $used" }}"))
+    let through = if !data.is_empty() { " for ${rows.len()} rows" } else if iterations > 1 { " for ${rows.len()} iterations" } else { "" }
+    let total = outcomes.len()
+    say(printable("${if total == 1 { "1 request" } else { "$total requests" }}$through, $bad failed${if skipped > 0 { ", $skipped skipped" } else { "" }}. ${if used.is_empty() { "No environment was used." } else { "Environment: $used" }}"))
+    if !report.is_empty() {
+        let title = if !flow.is_empty() { "Flows/$flow" } else { target.clone() }
+        let text = if kind == "junit" { junit(title, used.clone(), outcomes.clone()) } else { json_report(title, used.clone(), outcomes.clone()) }
+        if (try replace_file(report.clone(), text)) is .Err(_) { return wrong("Could not write the report to $report.") }
+        say(printable("Report saved to $report"))
+    }
     if bad == 0 { 0 } else { 1 }
 }
 
@@ -131,18 +289,29 @@ priv fn answer_all(folder: str, dir: str, env: str, list: Vec<Saved>, port: str)
     0
 }
 
-/// Sends one request. Says whether it went well, and how in one line.
-priv fn run_line(folder: str, s: Saved, mut carry: Carry) -> (bool, str) needs { Keys, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random } {
+/// Sends one request. Says whether it went well, how in one line, and what its checks said.
+priv fn run_once(folder: str, s: Saved, retry_if: str, mut carry: Carry) -> Outcome needs { Keys, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random } {
     let before = carry.vals.clone()
-    let url = filled_with(folder, s.name, carry.env, carry.vals, s.request).0.url
+    let url = filled_with(folder, s.name.clone(), carry.env.clone(), carry.vals.clone(), s.request.clone()).0.url
     let rpc = is_rpc(url)
     let method = if rpc { "gRPC" } else { s.request.method.clone() }
     // Without a method, the server would only be asked what it offers, and that isn't a test of anything.
-    if rpc && split_rpc(url).1.split("/").len() < 3 { return (false, "---  $method  ${s.name}  The address has no method. Choose one in the Message tab.") }
-    match send_own(folder, s.name, s.request, WAIT_MS, mut carry) {
+    if rpc && split_rpc(url).1.split("/").len() < 3 {
+        return Outcome { name: s.name.clone(), method, state: FAILED, shown: "---", error: "The address has no method. Choose one in the Message tab.", again: retry_if.is_empty() }
+    }
+    match send_own(folder, s.name.clone(), s.request.clone(), WAIT_MS, mut carry) {
         .Ok(r) => {
-            let more = if carry.miss.is_empty() { carry.passed() } else { std.text.join(carry.miss, " ") }
-            (carry.well(r.status), "${status_of(r)}  $method  ${s.name}  ${time_text(r.micros)}${if more.is_empty() { "" } else { "  $more" }}")
+            let more = if carry.miss.is_empty() { carry.passed() } else { std.text.join(carry.miss.clone(), " ") }
+            let ok = carry.well(r.status)
+            let again = if retry_if.is_empty() { true } else {
+                let vars = vars_for(folder, s.name.clone(), carry.env.clone(), carry.vals.clone())
+                reply_holds(retry_if.clone(), r.clone(), vars)
+            }
+            Outcome {
+                name: s.name.clone(), method, state: if ok { PASSED } else { FAILED }, shown: status_of(r),
+                status: r.status, micros: r.micros, error: if ok { "" } else { std.text.join(carry.miss.clone(), " ") },
+                note: more, checks: carry.checks.clone(), again
+            }
         }
         .Err(why) => {
             // The same words as for an AI tool, apart from who has to do something.
@@ -151,7 +320,11 @@ priv fn run_line(folder: str, s: Saved, mut carry: Carry) -> (bool, str) needs {
                 .replace("Only the user can open it, in Transfuse's window.", "Open it in the window.")
                 .replace("Send to ${if rpc { split_rpc(url).0 } else { "" }} to see its methods.", "Choose one in the Message tab.")
                 .replace("ask the user to save a request with the server's .proto file, which they choose in the Message tab", "choose the server's .proto file in the Message tab")
-            (false, "---  $method  ${s.name}  ${without_secrets(text, values_for(folder, s.name, carry.env), before)}")
+            let shown = without_secrets(text, values_for(folder, s.name.clone(), carry.env.clone()), before)
+            Outcome {
+                name: s.name.clone(), method, state: FAILED, shown: "---", error: shown,
+                checks: carry.checks.clone(), again: retry_if.is_empty()
+            }
         }
     }
 }

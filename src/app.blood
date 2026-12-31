@@ -2,7 +2,7 @@
 namespace transfuse.app
 
 @derive(Copy, Eq)
-pub enum Which { Query, Headers, Body, Auth, Vars, Reply, ReplyHead, Sent, Rows, Graph, GraphVars, Checks, Example, Mock }
+pub enum Which { Query, Headers, Body, Auth, Vars, Reply, ReplyHead, Sent, Rows, Graph, GraphVars, Checks, Example, Mock, Flow }
 
 /// The lists that open under a button.
 @derive(Copy, Eq)
@@ -28,6 +28,8 @@ pub enum Want {
     Backup, Restore
     /// Another folder for the requests.
     Folder
+    /// The rows of a flow run, and how it went: JUnit XML or JSON.
+    FlowData, ReportXml, ReportJson
 }
 
 /// A backup that was picked, until the user says yes or no.
@@ -70,6 +72,17 @@ pub enum Msg {
     Run(str)
     StartRun
     CloseRun
+    /// The left bar shows Requests or Runner; a flow is made, opened, edited and run.
+    Side(bool)
+    NewFlow
+    OpenFlow(str)
+    FlowIter(bool)
+    FlowDelay(bool)
+    FlowPick(u64)
+    FlowStart
+    FlowStop
+    FlowResume
+    FlowDropData
     /// Runs the folder once again, without the data file.
     DropData
     /// Turns the daily look for a new version on or off.
@@ -396,6 +409,26 @@ pub struct App {
     wipe: Option<bool> = .None
     proxy: str = ""
     certs: Vec<transfuse.Cert> = []
+    /// The left bar shows Requests or Runner, the flows in Flows/, and the flow open in the Runner page.
+    runner_side: bool = false
+    flows: Vec<str> = []
+    flow_name: str = ""
+    flow_code: transfuse.Code = transfuse.Code { lang: "flow", editable: true }
+    flow_plan: transfuse.Schedule = transfuse.Schedule {}
+    /// How each step of the current pass is going, every step of all passes, and which step is on show.
+    flow_outcomes: Vec<transfuse.Outcome> = []
+    flow_all: Vec<transfuse.Outcome> = []
+    flow_pick: Option<u64> = .None
+    flow_running: bool = false
+    flow_at: u64 = 0, flow_attempts: u64 = 0, flow_wait_until: u64 = 0, flow_wait_ms: u64 = 0
+    flow_stopped: bool = false
+    flow_iter: u64 = 0, flow_total: u64 = 1, flow_iter_start: u64 = 0
+    flow_row_vars: Vec<Vec<transfuse.Pair>> = []
+    flow_carry: transfuse.Carry = transfuse.Carry {}
+    flow_tick: u64 = 0
+    flow_iterations: u64 = 1, flow_delay_ms: u64 = 0
+    flow_data_file: str = "", flow_data_rows: Vec<Vec<transfuse.Pair>> = [], flow_data_trouble: str = ""
+    flow_report_note: str = ""
 }
 
 pub fn App.start(folder: str) -> App needs { std.sys.Fs } {
@@ -416,6 +449,7 @@ pub fn App.start(folder: str) -> App needs { std.sys.Fs } {
     s.cookies = transfuse.cookies_in(folder)
     s.proxy = transfuse.proxy_in(folder)
     s.certs = transfuse.certs_in(folder)
+    s.flows = transfuse.flow_names(folder)
     s.looked = transfuse.look_state(folder)
     // Before 0.11 there was no count of the requests, so someone who comes from there is told about it.
     s.explain = s.looked.is_empty() || s.looked == "seen" || (s.looked != "off" && transfuse.sent_count(folder) is .None)
@@ -476,6 +510,7 @@ pub fn App.code(s: App, which: Which) -> view transfuse.Code {
         .Mock => s.mock.log
         .Graph => s.query
         .GraphVars => s.query_vars
+        .Flow => s.flow_code
     }
 }
 
@@ -690,8 +725,202 @@ pub fn App.options(s: App, pick: Pick) -> (Vec<str>, u64) {
     (out, now)
 }
 
+/// Opens a flow file in the Runner page or makes a new one, saves it, starts a flow, and moves its steps on.
+priv fn App.open_flow(mut s: App, name: str) needs { std.sys.Fs } {
+    let text = match transfuse.read_text(transfuse.flow_path(s.folder, name.clone())) { .Some(t) => t, .None => "" }
+    s.stop()
+    s.run = Run {}
+    s.runner_side = true
+    s.flow_name = name.clone()
+    s.flow_code = transfuse.Code.of(text.clone(), "flow", true)
+    s.flow_plan = transfuse.plan(text, s.saved.clone())
+    s.flow_outcomes = []
+    s.flow_all = []
+    s.flow_pick = .None
+    s.flow_report_note = ""
+    s.flow_data_file = ""
+    s.flow_data_rows = []
+    s.flow_data_trouble = ""
+    s.flow_iterations = 1
+    s.flow_delay_ms = 0
+    s.flow_tick += 1
+}
+
+priv fn App.new_flow(mut s: App) needs { std.sys.Fs } {
+    let n: u64 = 1
+    let name = ""
+    let flows = s.flows.clone()
+    while true {
+        let want = if n == 1 { "Flow" } else { "Flow $n" }
+        let taken = false
+        for f in flows { if transfuse.same_name(f, want) { taken = true } }
+        if !taken { name = want.clone(); break }
+        n += 1
+    }
+    let body = "# $name\n# One request on a line, in order. After a request: retry 3 every 500ms, skip if var name is missing, loop 3, cleanup.\n"
+    if (try transfuse.replace_file(transfuse.flow_path(s.folder, name.clone()), body)) is .Err(_) { s.trouble = "Could not save to ${s.folder}"; return }
+    s.flows = transfuse.flow_names(s.folder)
+    s.open_flow(name)
+}
+
+priv fn App.start_flow(mut s: App) needs { std.sys.Fs } {
+    if s.flow_name.is_empty() || s.flow_running { return }
+    s.stop()
+    s.run = Run {}
+    s.flow_plan = transfuse.plan(s.flow_code.text.clone(), s.saved.clone())
+    if !s.flow_plan.trouble.is_empty() { return }
+    if s.flow_plan.steps.is_empty() { s.flow_plan.trouble = "This flow has no steps yet."; return }
+    if !s.flow_data_file.is_empty() && !s.flow_data_trouble.is_empty() { return }
+    s.flow_row_vars = []
+    if !s.flow_data_file.is_empty() {
+        for row in s.flow_data_rows.clone() { s.flow_row_vars.push(row.clone()) }
+    } else {
+        for _ in 0..s.flow_iterations { s.flow_row_vars.push([]) }
+    }
+    s.flow_total = std.num.max(s.flow_row_vars.len(), 1)
+    s.flow_iter = 0
+    s.flow_at = 0
+    s.flow_attempts = 0
+    s.flow_wait_until = 0
+    s.flow_wait_ms = 0
+    s.flow_stopped = false
+    s.flow_all = []
+    s.flow_iter_start = 0
+    s.flow_report_note = ""
+    s.flow_pick = .None
+    s.flow_outcomes = []
+    for st in s.flow_plan.steps.clone() {
+        s.flow_outcomes.push(transfuse.Outcome { name: st.name.clone(), method: st.method.clone(), cleanup: st.cleanup, round: st.round, of: st.of })
+    }
+    s.flow_carry = transfuse.Carry { env: s.env.clone() }.with_row(s.flow_row_vars[0].clone())
+    s.flow_running = true
+    s.flow_tick += 1
+}
+
+priv fn App.resume_flow(mut s: App) {
+    if s.flow_running || s.flow_outcomes.is_empty() || s.flow_name.is_empty() { return }
+    let first: Option<u64> = .None
+    for i in 0..s.flow_outcomes.len() { if first is .None && s.flow_outcomes[i].state != transfuse.PASSED { first = .Some(i) } }
+    let .Some(k) = first else { return }
+    for i in k..s.flow_outcomes.len() {
+        s.flow_outcomes[i].state = transfuse.PENDING
+        s.flow_outcomes[i].shown = ""
+        s.flow_outcomes[i].skip = ""
+        s.flow_outcomes[i].error = ""
+        s.flow_outcomes[i].note = ""
+        s.flow_outcomes[i].checks = []
+        s.flow_outcomes[i].attempts = 0
+        s.flow_outcomes[i].status = 0
+        s.flow_outcomes[i].micros = 0
+        s.flow_outcomes[i].again = true
+    }
+    let keep = std.num.min(s.flow_iter_start + k, s.flow_all.len())
+    let kept: Vec<transfuse.Outcome> = []
+    for i in 0..keep { kept.push(s.flow_all[i].clone()) }
+    s.flow_all = kept
+    s.flow_at = k
+    s.flow_stopped = false
+    s.flow_attempts = 0
+    s.flow_wait_until = 0
+    s.flow_wait_ms = 0
+    s.flow_running = true
+    s.flow_tick += 1
+}
+
+priv fn App.flow_skip(mut s: App, reason: str, step: transfuse.FlowStep) {
+    let i = s.flow_at
+    let o = transfuse.Outcome {
+        name: step.name.clone(), method: step.method.clone(), state: transfuse.SKIPPED, shown: "---",
+        skip: reason.clone(), iteration: s.flow_iter + 1, cleanup: step.cleanup, round: step.round, of: step.of
+    }
+    s.flow_outcomes[i] = o.clone()
+    s.flow_all.push(o)
+    s.flow_tick += 1
+    s.flow_after_step()
+}
+
+priv fn App.flow_fail_now(mut s: App, why: str, step: transfuse.FlowStep) {
+    let i = s.flow_at
+    let o = transfuse.Outcome {
+        name: step.name.clone(), method: step.method.clone(), state: transfuse.FAILED, shown: "---",
+        error: why.clone(), iteration: s.flow_iter + 1, cleanup: step.cleanup, round: step.round, of: step.of
+    }
+    s.flow_outcomes[i] = o.clone()
+    s.flow_all.push(o)
+    if !step.cleanup { s.flow_stopped = true }
+    s.flow_tick += 1
+    s.flow_after_step()
+}
+
+priv fn App.flow_after_step(mut s: App) {
+    s.flow_at += 1
+    s.flow_attempts = 0
+    s.flow_wait_until = 0
+    s.flow_wait_ms = 0
+    if s.flow_at >= s.flow_plan.steps.len() { s.flow_finish() }
+}
+
+priv fn App.flow_finish(mut s: App) {
+    if s.flow_iter + 1 < s.flow_total {
+        s.flow_iter += 1
+        s.flow_iter_start = s.flow_all.len()
+        s.flow_at = 0
+        s.flow_attempts = 0
+        s.flow_wait_until = 0
+        s.flow_wait_ms = 0
+        s.flow_stopped = false
+        s.flow_outcomes = []
+        for st in s.flow_plan.steps.clone() {
+            s.flow_outcomes.push(transfuse.Outcome { name: st.name.clone(), method: st.method.clone(), cleanup: st.cleanup, round: st.round, of: st.of })
+        }
+        s.flow_carry = transfuse.Carry { env: s.env.clone() }.with_row(s.flow_row_vars[s.flow_iter].clone())
+        s.flow_tick += 1
+    } else {
+        s.flow_running = false
+        s.flow_tick += 1
+    }
+}
+
+/// Gets the next step of a flow ready to send, or notes that it is skipped.
+priv fn App.flow_step(mut s: App, now: u64) needs { std.sys.Fs } {
+    if s.sending || !s.flow_running { return }
+    while s.flow_running {
+        if s.flow_at >= s.flow_plan.steps.len() { s.flow_finish(); continue }
+        if s.flow_attempts > 0 {
+            if s.flow_wait_until == 0 && s.flow_wait_ms > 0 { s.flow_wait_until = now + s.flow_wait_ms }
+            if now < s.flow_wait_until { return }
+        }
+        let step = s.flow_plan.steps[s.flow_at].clone()
+        if !step.skip_if.is_empty() {
+            let vars = transfuse.vars_for(s.folder, step.name.clone(), s.env.clone(), s.flow_carry.vals.clone())
+            if transfuse.holds(step.skip_if.clone(), vars) { s.flow_skip("condition is true", step); continue }
+        }
+        if !step.cleanup && s.flow_stopped { s.flow_skip("stopped after a failure", step); continue }
+        let name = step.name.clone()
+        let found: Option<transfuse.Request> = .None
+        for item in s.saved.clone() { if item.name == name { found = .Some(item.request.clone()) } }
+        let .Some(r) = found else { s.flow_fail_now("It was renamed or deleted", step); continue }
+        s.now_past = .None
+        s.rules = transfuse.rules_in(r.headers)
+        let (full, missing) = transfuse.filled_with(s.folder, name.clone(), s.env.clone(), s.flow_carry.vals.clone(), r.clone())
+        s.asked = Asked { typed: r.headers.clone(), full: full.headers.clone() }
+        if missing is .Some(what) { s.flow_fail_now("{{$what}} has no value", step); continue }
+        if full.lost_file() is .Some(why) { s.flow_fail_now(why, step); continue }
+        if full.address().is_empty() { s.flow_fail_now("It has no address", step); continue }
+        s.flow_attempts += 1
+        s.sending = true
+        s.held = .Some(full.clone())
+        s.outbox = .Some(move full)
+        s.flow_tick += 1
+        return
+    }
+}
+
 fn App.stop(mut s: App) {
     s.run.on = false
+    s.flow_running = false
+    s.flow_attempts = 0
+    s.flow_wait_until = 0
     s.sending = false
     s.outbox = .None
     s.live = .None
@@ -736,6 +965,21 @@ priv fn App.store_certs(mut s: App) needs { std.sys.Fs } {
 
 /// Puts the file that the user picked where it belongs.
 pub fn App.picked(mut s: App, path: str) needs { std.sys.Fs } {
+    if s.wants is .Some(.ReportXml) || s.wants is .Some(.ReportJson) {
+        let xml = s.wants == .Some(.ReportXml)
+        let text = if xml { transfuse.junit("Flows/${s.flow_name.clone()}", s.env.clone(), s.flow_all.clone()) } else { transfuse.json_report("Flows/${s.flow_name.clone()}", s.env.clone(), s.flow_all.clone()) }
+        if (try transfuse.replace_file(path.clone(), text)) is .Err(_) { s.flow_report_note = "Could not save $path" }
+        else { s.flow_report_note = "Saved $path" }
+        return
+    }
+    if s.wants == .Some(.FlowData) {
+        if s.flow_running { return }
+        s.flow_data_file = path.clone()
+        s.flow_data_rows = []
+        s.flow_data_trouble = ""
+        match transfuse.read_data(path) { .Ok(rows) => s.flow_data_rows = move rows, .Err(why) => s.flow_data_trouble = why }
+        return
+    }
     if s.wants == .Some(.Data) {
         if s.run.dir.is_empty() || s.run.on { return }
         s.run = s.run.again()
@@ -778,7 +1022,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
     let catching = s.catching
     if !(msg is .Autosave || msg is .Near(_)) { s.catching = .None; s.refused = "" }
     // These show something where the settings are.
-    if msg is .New || msg is .NewIn(_) || msg is .Open(_) || msg is .Again(_) || msg is .Send || msg is .Run(_) || msg is .Import { s.settings = false }
+    if msg is .New || msg is .NewIn(_) || msg is .Open(_) || msg is .Again(_) || msg is .Send || msg is .Run(_) || msg is .Import || msg is .Side(_) || msg is .NewFlow || msg is .OpenFlow(_) { s.settings = false }
     match move msg {
         .Start => cmds.focus(url_id())
         .Updates(on) => {
@@ -918,8 +1162,8 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             s.show_vars()
             if p.cut { s.trouble = "The body was too long for the history" }
         }
-        .New => { if s.leave() { s.fresh("", mut cmds) } }
-        .NewIn(dir) => { if s.leave() { s.fresh("$dir/", mut cmds) } }
+        .New => { if s.leave() { s.runner_side = false; s.fresh("", mut cmds) } }
+        .NewIn(dir) => { if s.leave() { s.runner_side = false; s.fresh("$dir/", mut cmds) } }
         .Fold(dir) => {
             let kept: Vec<str> = []
             for d in s.unfolded { if d != dir { kept.push(d.clone()) } }
@@ -931,6 +1175,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             // Saving can change the order of the list, so find the request again by its name.
             let name = s.saved[i].name.clone()
             if !s.leave() { return }
+            s.runner_side = false
             for k in 0..s.saved.len() {
                 if s.saved[k].name == name { s.open_saved(k); break }
             }
@@ -1058,6 +1303,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Run(dir) => {
             let _ = s.store()
             s.stop()
+            s.runner_side = false
             let steps: Vec<Step> = []
             for name in transfuse.in_folder(s.saved, dir, false) { for item in s.saved { if item.name == name { steps.push(Step { name: name.clone(), method: item.request.method.clone() }) } } }
             s.run = Run { dir, steps }
@@ -1073,6 +1319,28 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         }
         .CloseRun => { s.stop(); s.run = Run {} }
         .DropData => { s.run = s.run.again(); s.run.rows = []; s.run.file = "" }
+        .Side(on) => {
+            s.runner_side = on
+            if on {
+                s.flows = transfuse.flow_names(s.folder)
+                if s.flow_name.is_empty() && !s.flows.is_empty() { s.open_flow(s.flows[0].clone()) }
+            }
+        }
+        .NewFlow => s.new_flow()
+        .OpenFlow(name) => s.open_flow(name)
+        .FlowPick(i) => s.flow_pick = .Some(i)
+        .FlowIter(more) => if !s.flow_running && s.flow_data_file.is_empty() {
+            if more { if s.flow_iterations < 1000 { s.flow_iterations += 1 } }
+            else if s.flow_iterations > 1 { s.flow_iterations -= 1 }
+        }
+        .FlowDelay(more) => if !s.flow_running {
+            if more { if s.flow_delay_ms < 10_000 { s.flow_delay_ms += 100 } }
+            else if s.flow_delay_ms >= 100 { s.flow_delay_ms -= 100 } else { s.flow_delay_ms = 0 }
+        }
+        .FlowDropData => { s.flow_data_file = ""; s.flow_data_rows = []; s.flow_data_trouble = "" }
+        .FlowStop => s.stop()
+        .FlowStart => s.start_flow()
+        .FlowResume => s.resume_flow()
         .CopyCurl => {
             let full = s.filled(s.name, s.request()).0
             // A token that has run out still shows what the command looks like.
@@ -1213,6 +1481,37 @@ priv fn App.fresh(mut s: App, name: str, mut cmds: ui.Cmds<Msg>) needs { std.sys
 fn App.arrived(mut s: App, r: transfuse.Reply) {
     s.sending = false
     s.browsing = false
+    if s.flow_running {
+        let Asked { typed, full } = std.mem.replace(mut s.asked, Asked {})
+        s.flow_carry.take(s.rules.clone(), r.clone())
+        s.flow_carry.judge(typed, full, r.clone())
+        s.rules = []
+        let i = s.flow_at
+        let step = s.flow_plan.steps[i].clone()
+        let well = s.flow_carry.well(r.status)
+        let o = transfuse.Outcome {
+            name: step.name.clone(), method: step.method.clone(), state: if well { transfuse.PASSED } else { transfuse.FAILED },
+            shown: if r.status > 0 { if r.rpc.is_empty() { "${r.status}" } else { r.rpc.clone() } } else { "---" },
+            status: r.status, micros: r.micros, attempts: s.flow_attempts,
+            error: if r.status == 0 { r.error.clone() } else { std.text.join(s.flow_carry.miss.clone(), " ") },
+            note: s.flow_carry.passed(), checks: s.flow_carry.checks.clone(),
+            iteration: s.flow_iter + 1, cleanup: step.cleanup, round: step.round, of: step.of
+        }
+        let ok_again = if step.retry_if.is_empty() { true } else {
+            transfuse.reply_holds(step.retry_if.clone(), r.clone(), s.flow_carry.vals.clone())
+        }
+        s.flow_outcomes[i] = o.clone()
+        s.flow_tick += 1
+        if !well && s.flow_attempts <= step.retry.times && ok_again {
+            s.flow_wait_ms = step.retry.every_ms
+            s.flow_wait_until = 0
+            return
+        }
+        s.flow_all.push(o)
+        if !well && !step.cleanup { s.flow_stopped = true }
+        s.flow_after_step()
+        return
+    }
     s.carry.under(s.env)
     let rowed = s.run.on && !s.run.rows.is_empty()
     let Asked { typed, full } = std.mem.replace(mut s.asked, Asked {})
@@ -1248,7 +1547,7 @@ priv fn App.show_sent(mut s: App, heads: str) {
     s.sent = transfuse.Code.of(if text.is_empty() { "Nothing was sent. The Reply tab says why." } else { text }, "headers", false)
 }
 
-priv fn App.act(mut s: App, which: Which, act: transfuse.Act, pane: transfuse.Pane, mut cmds: ui.Cmds<Msg>) {
+priv fn App.act(mut s: App, which: Which, act: transfuse.Act, pane: transfuse.Pane, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     if act is .Key { key: .Char { ch }, mods } && mods.cmd {
         if ch == 'c' || ch == 'x' {
             let text = s.code(which).selected()
@@ -1269,8 +1568,16 @@ priv fn App.act(mut s: App, which: Which, act: transfuse.Act, pane: transfuse.Pa
         .Mock => change(mut s.mock.log, act, pane)
         .Graph => change(mut s.query, act, pane)
         .GraphVars => change(mut s.query_vars, act, pane)
+        .Flow => change(mut s.flow_code, act, pane)
     }
     if !changed { return }
+    if which is .Flow {
+        s.flow_plan = transfuse.plan(s.flow_code.text.clone(), s.saved.clone())
+        if !s.flow_name.is_empty() {
+            if (try transfuse.replace_file(transfuse.flow_path(s.folder, s.flow_name.clone()), s.flow_code.text.clone())) is .Err(_) { s.trouble = "Could not save to ${s.folder}" }
+        }
+        return
+    }
     if which is .Graph || which is .GraphVars { s.keep_graph(s.graph().op) }
     if which is .Headers || which is .Body { s.show_graph() }
     if which is .Example { if s.example.text.is_empty() { s.example_kind = "" }; s.noted(mut cmds); return }
@@ -1706,7 +2013,7 @@ priv fn App.take(mut s: App, got: transfuse.Imported, first: u64) needs { std.sy
     s.reply = transfuse.Code.of(report, "", false)
 }
 
-pub fn App.paste(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) {
+pub fn App.paste(mut s: App, text: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     if s.pasting is .Some(which) {
         s.act(which, .Paste { text: text.clone() }, transfuse.Pane { lh: line_h(s.mono(), s.choices.compact) }, mut cmds)
         s.pasting = .None
@@ -1752,6 +2059,8 @@ fn choose(mut s: App, mut picker: Option<transfuse.Picker>) -> bool needs { std.
         .Backup => ("Save a backup", transfuse.backup_name("Transfuse backup", s.now))
         .Reply(_) => ("Save the reply", transfuse.reply_name(sent, transfuse.Reply { head: s.reply_head.text.clone() }.header("content-type")))
         .Import => ("Import a collection or an OpenAPI file", "")
+        .ReportXml => ("Save the run report", "transfuse-report.xml")
+        .ReportJson => ("Save the run report", "transfuse-report.json")
         _ => ("Choose a file", "")
     }
     if transfuse.MAC {
@@ -1777,8 +2086,12 @@ priv fn App.chose(mut s: App, path: str) needs { std.sys.Fs } {
     if s.wants == .Some(.Import) { s.import_file(path) } else if s.wants is .Some(.Reply(n)) { s.save_reply(n, path) } else if s.wants == .Some(.Backup) { s.save_backup(path) } else if s.wants == .Some(.Restore) { s.look_back(path) } else if s.wants == .Some(.Folder) { s.move_to(transfuse.folder_picked(path)) } else { s.picked(path) }
 }
 
-/// Gets the next request of a run ready to go. One that can't be sent only counts as failed.
-fn App.step(mut s: App) needs { std.sys.Fs } {
+/// Gets the next request ready to go. One that can't be sent only counts as failed.
+fn App.step(mut s: App) needs { std.sys.Fs } { s.step_at(0) }
+
+/// The same at a time in milliseconds, for a flow step that waits before it tries again.
+fn App.step_at(mut s: App, now: u64) needs { std.sys.Fs } {
+    if s.flow_running { s.flow_step(now); return }
     if s.sending || !s.run.on { return }
     let rowed = !s.run.rows.is_empty()
     if rowed && (s.run.at == 0 || s.run.carry.env != s.env) { s.carry.under(s.env); s.run.carry = s.carry.with_row(s.run.rows[s.run.row]) }
@@ -1841,10 +2154,11 @@ fn exchange(mut s: App, mut wire: Option<transfuse.Wire>, mut sign: Option<trans
     if wire is .None && s.forget { transfuse.Keys.clear(); s.forget = false }
     if wire is .None && s.wipe is .Some(on) { let _ = transfuse.clear_cookies(s.folder, on); s.wipe = .None }
     if std.mem.replace(mut s.redo, false) && s.reply_again() is .Some(r) { r.decode(); s.put_again(r); return true }
-    // Only what a run did since the last look is new.
+    // Only what a run or flow did since the last look is new.
     let before = s.run.sent
-    s.step()
-    if s.run.sent != before { return true }
+    let before_flow = s.flow_tick
+    if s.flow_running { s.step_at(transfuse.now_ms()) } else { s.step() }
+    if s.run.sent != before || s.flow_tick != before_flow { return true }
     let next = std.mem.replace(mut s.outbox, .None)
     let now = std.mem.replace(mut wire, .None)
     if std.mem.replace(mut sign, .None) is .Some(i) {
@@ -2101,7 +2415,7 @@ pub fn main() -> u8 {
         while running {
             let host = r.window_handle(ui.app.MAIN)
             s.today = transfuse.local_s() / 86_400
-            let wait = if s.live is .Some(e) && transfuse.now_ms() > e.last_ms + 1000 { 30 } else if wire is .Some(_) || s.run.on { LOOK_MS } else if socket is .Some(_) || rpc is .Some(_) { talk_wait(s) } else if sign is .Some(_) { 20 } else if picker is .Some(_) || s.picking || asked is .Some(_) || theme is .Some(_) { 50 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+            let wait = if s.live is .Some(e) && transfuse.now_ms() > e.last_ms + 1000 { 30 } else if wire is .Some(_) || s.run.on || s.flow_running { LOOK_MS } else if socket is .Some(_) || rpc is .Some(_) { talk_wait(s) } else if sign is .Some(_) { 20 } else if picker is .Some(_) || s.picking || asked is .Some(_) || theme is .Some(_) { 50 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
             // Nothing wakes the window when someone calls the mock server.
             r.set_idle_wait_ms(if mock is .Some(_) { std.num.min(wait, if transfuse.now_ms() < s.mock.last_ms + 1000 { LOOK_MS } else { 15 }) } else { wait })
             running = r.next(

@@ -1,0 +1,31 @@
+namespace transfuse
+
+priv fn outcome(name: str, state: u64, error: str, skip: str, checks: Vec<Judged>) -> Outcome {
+    Outcome { name: name.clone(), method: "GET", state, shown: "200", status: 200, micros: 1500, attempts: 1, error: error.clone(), skip: skip.clone(), checks: checks.clone() }
+}
+
+test "a run becomes JUnit XML" {
+    let good = outcome("Shop/1 Sign in", PASSED, "", "", [])
+    let bad = outcome("Shop/2 <List> & \"more\"", FAILED, "Check failed: status is 200. It is 500.", "", [Judged { text: "status is 200", why: "It is 500." }])
+    let skip = outcome("Shop/3 Delete", SKIPPED, "", "after Shop/2 <List> & \"more\" failed", [])
+    let text = junit("Shop", "Local", [good, bad, skip])
+    assert text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    assert text.contains("<testsuite name=\"Shop\" tests=\"3\" failures=\"1\" skipped=\"1\" time=\"0.004\">")
+    assert text.contains("name=\"Shop/2 &lt;List&gt; &amp; &quot;more&quot;\"")
+    assert text.contains("<failure message=\"Check failed: status is 200. It is 500.") && text.contains("status is 200: It is 500.")
+    assert text.contains("<skipped message=\"after Shop/2 &lt;List&gt; &amp; &quot;more&quot; failed\"/>")
+    assert text.contains("classname=\"Shop (Local)\"")
+}
+
+test "a run becomes JSON without its bodies or values" {
+    let c = Judged { text: "data.id is 5", why: "It is 7." }
+    let out = outcome("Shop/2 List", FAILED, "Check failed: data.id is 5. It is 7.", "", [c])
+    let text = json_report("Shop", "Local", [out])
+    assert text.contains("\"name\": \"Shop\"") && text.contains("\"failed\": 1") && text.contains("\"duration_ms\": 1")
+    assert text.contains("\"checks\": [{\"check\": \"data.id is 5\", \"ok\": false, \"message\": \"It is 7.\"}]")
+    assert text.contains("\"status\": \"failed\"")
+    // A newline in a message stays inside one string.
+    let out2 = outcome("A\nB", FAILED, "line 1\nline 2", "", [])
+    let text2 = json_report("Shop", "", [out2])
+    assert text2.contains("\"name\": \"A\\nB\"") && text2.contains("\"error\": \"line 1\\nline 2\"")
+}

@@ -1,0 +1,289 @@
+/// Flows: a plain-text file says which requests to send, in order, and how they retry, skip, loop and clean up.
+namespace transfuse
+
+/// Flows live in this folder in the main folder of the requests.
+pub const FLOWS_DIR: str = "Flows"
+
+/// How a step of a flow is going.
+pub const PENDING: u64 = 0
+pub const RUNNING: u64 = 1
+pub const PASSED: u64 = 2
+pub const FAILED: u64 = 3
+pub const SKIPPED: u64 = 4
+
+@derive(Copy, Eq)
+pub struct Retry { times: u64 = 0, every_ms: u64 = 1000 }
+
+/// One request to send in a flow, and what the line of the flow says about it.
+@derive(Eq)
+pub struct FlowStep {
+    name: str = "", method: str = ""
+    retry: Retry = Retry {}
+    /// A check on the reply that says whether a failed try may be tried again. Empty means any failure.
+    retry_if: str = ""
+    /// A check on saved or environment values: the step is skipped when it holds.
+    skip_if: str = ""
+    cleanup: bool = false
+    /// How many times a step with `loop N` runs: `round` of `of`.
+    round: u64 = 1, of: u64 = 1
+    /// Only while the flow is being read, before the loops are spread out.
+    times: u64 = 1
+}
+
+/// A part of a flow before its loops are spread out.
+pub enum FlowPart {
+    One(FlowStep)
+    Block { times: u64, steps: Vec<FlowStep> }
+}
+
+/// What one step did in a flow, for the window, the command line and a report.
+@derive(Eq)
+pub struct Outcome {
+    name: str = "", method: str = ""
+    state: u64 = PENDING
+    /// The status as it is shown: `200`, `---` or a gRPC status such as `0 OK`.
+    shown: str = ""
+    status: i64 = 0, micros: i64 = 0, attempts: u64 = 0
+    error: str = "", skip: str = "", note: str = ""
+    checks: Vec<Judged> = []
+    iteration: u64 = 1
+    cleanup: bool = false
+    round: u64 = 1, of: u64 = 1
+    /// Whether a failed try may be tried again, when the step has a `retry ... if`.
+    again: bool = true
+}
+
+/// The steps of a flow that are ready to run, with its loops already spread out. Cleanup steps come after `cleanup_from`.
+pub struct Schedule {
+    steps: Vec<FlowStep> = []
+    cleanup_from: u64 = 0
+    trouble: str = ""
+    line: u64 = 0
+}
+
+pub fn flows_dir(folder: str) -> str { std.path.join(folder, FLOWS_DIR) }
+
+pub fn flow_path(folder: str, name: str) -> str { std.path.join(flows_dir(folder), "$name.flow") }
+
+/// The names of the flows in a folder, without `.flow`.
+pub fn flow_names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let files: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(flows_dir(folder))
+    for e in files ?? [] {
+        if e.kind == .Dir || e.name.starts_with(".") || !e.name.ends_with(".flow") { continue }
+        out.push(e.name[0..e.name.len() - 5].clone())
+    }
+    out.sort()
+    out
+}
+
+/// The name of a flow that `target` names, such as `Shop` or `Flows/Shop`, or nothing if there is no such flow.
+pub fn flow_named(folder: str, target: str) -> Option<str> needs { std.sys.Fs } {
+    let t = target.trim().clone()
+    if t.is_empty() { return .None }
+    let t = if t.starts_with("Flows/") { t[6..t.len()].clone() } else { t }
+    let t = if t.ends_with(".flow") { t[0..t.len() - 5].clone() } else { t }
+    if t.is_empty() || t.contains("/") { return .None }
+    let there: Option<bool> = try std.sys.Fs.exists(flow_path(folder, t.clone()))
+    if there != .Some(true) { return .None }
+    // Use the name as it is on the disk, in case the case differs.
+    for raw in flow_names(folder) { if same_name(raw, t) { return .Some(raw.clone()) } }
+    .None
+}
+
+/// The values that a `skip if` sees: the environment and the folder values, with the saved values on top.
+pub fn vars_for(folder: str, name: str, env: str, vals: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } {
+    let out = values_for(folder, name, env)
+    for key in vals.keys() {
+        match vals.lookup(key) { .Some(v) => out.insert(key.clone(), v.clone()), .None => {} }
+    }
+    out
+}
+
+priv fn flow_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(" ") { if !part.trim().is_empty() { out.push(part.trim().clone()) } }
+    out
+}
+
+priv fn join_toks(toks: Vec<str>, from: u64) -> str {
+    let out: Vec<str> = []
+    for i in from..toks.len() { out.push(toks[i].clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn every_of(text: str) -> Option<u64> {
+    let t = text.trim().clone()
+    if t.is_empty() { return .None }
+    let got: Option<u64> = .None
+    if t.ends_with("ms") {
+        let a: Option<u64> = try std.num.parse_u64(t[0..t.len() - 2].trim())
+        got = a
+    } else if t.ends_with("s") {
+        let a: Option<u64> = try std.num.parse_u64(t[0..t.len() - 1].trim())
+        if a is .Some(v) { got = .Some(v * 1000) }
+    } else if t.ends_with("m") {
+        let a: Option<u64> = try std.num.parse_u64(t[0..t.len() - 1].trim())
+        if a is .Some(v) { got = .Some(v * 60000) }
+    } else {
+        let a: Option<u64> = try std.num.parse_u64(t)
+        got = a
+    }
+    match got { .Some(ms) => if ms >= 10 && ms <= 3_600_000 { .Some(ms) } else { .None }, .None => .None }
+}
+
+priv fn count_in(text: str, most: u64) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(text.trim())
+    match n { .Some(n) => if n >= 1 && n <= most { .Some(n) } else { .None }, .None => .None }
+}
+
+/// The saved request whose name is at the front of a line of a flow, the longest one if two match.
+priv fn request_in(list: Vec<Saved>, line: str) -> Option<(Saved, str)> {
+    let best: Option<Saved> = .None
+    let best_len: u64 = 0
+    for s in list.clone() {
+        let name = s.name.clone()
+        if line == name || line.starts_with("$name ") {
+            if name.len() > best_len { best = .Some(s.clone()); best_len = name.len() }
+        }
+    }
+    match best {
+        .Some(s) => { let rest = if line == s.name { "" } else { line[s.name.len() + 1..line.len()].trim().clone() }; .Some((s, rest)) }
+        .None => .None
+    }
+}
+
+/// A guessed name at the front of a bad line, to say what isn't there.
+priv fn heard_name(rest: str) -> str {
+    for word in [" retry ", " skip ", " loop ", " cleanup "] {
+        if (try rest.find(word)) is .Ok(i) { return rest[0..i].trim().clone() }
+    }
+    let lim = std.num.min(rest.len(), 60)
+    rest[0..std.text.floor_char_boundary(rest, lim)].trim().clone()
+}
+
+priv fn step_of(line: str, list: Vec<Saved>, in_block: bool) -> Result<FlowStep, str> {
+    let .Some((saved, rest)) = request_in(list, line.clone()) else {
+        let name = heard_name(line.clone())
+        return .Err(if name.is_empty() { "There is no request on this line. Write a request name, such as Shop/1 Login." } else { "There is no request named \"$name\"." })
+    }
+    let out = FlowStep { name: saved.name.clone(), method: saved.request.method.clone() }
+    let toks = flow_words(rest.clone())
+    let k: u64 = 0
+    while k < toks.len() {
+        let w = toks[k].clone()
+        if w == "cleanup" {
+            if in_block { return .Err("A cleanup step can't be inside a loop.") }
+            out.cleanup = true
+            k += 1
+        } else if w == "loop" {
+            if in_block { return .Err("A step inside a loop can't have `loop` too. Put another loop outside it.") }
+            if k + 1 >= toks.len() { return .Err("Write the number of times after `loop`, such as `loop 3`.") }
+            let .Some(n) = count_in(toks[k + 1].clone(), 1000) else { return .Err("`loop` takes from 1 to 1000.") }
+            if out.times != 1 { return .Err("Use one `loop` on a step, not two.") }
+            out.times = n
+            k += 2
+        } else if w == "retry" {
+            if k + 3 >= toks.len() || toks[k + 2] != "every" { return .Err("Write it like: retry 3 every 500ms.") }
+            let .Some(n) = count_in(toks[k + 1].clone(), 100) else { return .Err("`retry` takes from 1 to 100 tries.") }
+            let .Some(ms) = every_of(toks[k + 3].clone()) else { return .Err("Write the time after every as 500ms, 2s or 1m.") }
+            out.retry = Retry { times: n, every_ms: ms }
+            k += 4
+            if k < toks.len() && toks[k] == "if" {
+                let cond = join_toks(toks, k + 1).trim().clone()
+                if cond.is_empty() { return .Err("Write a check after `retry ... if`, such as: retry 3 every 500ms if status is 503.") }
+                if read_check(cond.clone()) is .None { return .Err("Write the check after `if` like: status is 503.") }
+                out.retry_if = cond
+                k = toks.len()
+            }
+        } else if w == "skip" {
+            if k + 2 >= toks.len() || toks[k + 1] != "if" { return .Err("Write it like: skip if var token is missing.") }
+            let cond = join_toks(toks, k + 2).trim().clone()
+            if !valid_condition(cond.clone()) { return .Err("`skip if` looks at var NAME or env NAME, such as: skip if var token is missing.") }
+            out.skip_if = cond
+            k = toks.len()
+        } else {
+            return .Err("The word \"$w\" after the request isn't part of a flow. Use retry, skip if, loop or cleanup.")
+        }
+    }
+    .Ok(out)
+}
+
+/// Reads a flow file and spreads its loops out into the steps to run, checking that every request is there.
+pub fn plan(text: str, list: Vec<Saved>) -> Schedule {
+    let lines = text.lines()
+    let main: Vec<FlowPart> = []
+    let cleanup: Vec<FlowStep> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let no = i + 1
+        let line = lines[i].trim().clone()
+        i += 1
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line == "end" { return Schedule { trouble: "There is an `end` without a `loop` above it.", line: no } }
+        // A loop around a block of steps.
+        let toks = flow_words(line.clone())
+        if toks.len() == 2 && toks[0] == "loop" {
+            let .Some(times) = count_in(toks[1].clone(), 1000) else { return Schedule { trouble: "`loop` takes from 1 to 1000.", line: no } }
+            let inner: Vec<FlowStep> = []
+            let closed = false
+            while i < lines.len() {
+                let sub_no = i + 1
+                let sub = lines[i].trim().clone()
+                i += 1
+                if sub.is_empty() || sub.starts_with("#") { continue }
+                if sub == "end" { closed = true; break }
+                let st = flow_words(sub.clone())
+                if st.len() == 2 && st[0] == "loop" { return Schedule { trouble: "Loops can't be inside one another.", line: sub_no } }
+                match step_of(sub, list, true) {
+                    .Ok(s) => inner.push(s),
+                    .Err(why) => return Schedule { trouble: why, line: sub_no }
+                }
+            }
+            if !closed { return Schedule { trouble: "This loop has no `end`.", line: no } }
+            if inner.is_empty() { return Schedule { trouble: "This loop has no steps inside it.", line: no } }
+            main.push(.Block { times, steps: inner })
+            continue
+        }
+        match step_of(line, list, false) {
+            .Ok(s) => { if s.cleanup { cleanup.push(s) } else { main.push(.One(s)) } }
+            .Err(why) => return Schedule { trouble: why, line: no }
+        }
+    }
+    // Spread the loops out into one step after another.
+    let steps: Vec<FlowStep> = []
+    for part in main {
+        match part {
+            .One(s) => {
+                for r in 1..=s.times {
+                    steps.push(FlowStep {
+                        name: s.name.clone(), method: s.method.clone(), retry: s.retry, retry_if: s.retry_if.clone(), skip_if: s.skip_if.clone(),
+                        cleanup: false, round: r, of: s.times
+                    })
+                }
+            }
+            .Block { times, steps: inner } => {
+                for r in 1..=times {
+                    for s in inner {
+                        steps.push(FlowStep {
+                            name: s.name.clone(), method: s.method.clone(), retry: s.retry, retry_if: s.retry_if.clone(), skip_if: s.skip_if.clone(),
+                            cleanup: false, round: r, of: times
+                        })
+                    }
+                }
+            }
+        }
+        if steps.len() > 10_000 { return Schedule { trouble: "The flow has more than 10000 steps with its loops. Use fewer loops.", line: 0 } }
+    }
+    let cleanup_from = steps.len()
+    for s in cleanup {
+        for r in 1..=s.times {
+            steps.push(FlowStep {
+                name: s.name.clone(), method: s.method.clone(), retry: s.retry, retry_if: s.retry_if.clone(), skip_if: s.skip_if.clone(),
+                cleanup: true, round: r, of: s.times
+            })
+        }
+        if steps.len() > 10_000 { return Schedule { trouble: "The flow has more than 10000 steps with its loops. Use fewer loops.", line: 0 } }
+    }
+    Schedule { steps, cleanup_from }
+}

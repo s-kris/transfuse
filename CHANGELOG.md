@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Flows:** a flow is a plain text file in `Flows/`, such as `Flows/Shop.flow`, that lists requests in order and how they behave. A line can add `retry 3 every 500ms` (with an optional `if status is 503`), `skip if var token is missing`, `loop 3` (on a step, or on its own line with `end` for a block), and `cleanup`. A failed step stops the rest and cleanup still runs. A bad line is shown with its number before anything is sent. Checks and saved values stay in the requests.
+- **Runner tab:** the left bar has two tabs, Requests and Runner. Requests holds the saved requests, folders and Import as before. Runner lists the files in `Flows/`, with New flow. The Runner page shows the editable flow file on the left, options (iterations, delay, data file), live steps, the checks of a chosen step, Resume from first failure, and Save JUnit or Save JSON.
+- **More checks:** `is one of a, b`, `is a number` (or string, boolean, null, array, object), `is not a`, `is empty`, `is not empty`, `has N items`, `does not contain`.
+- **Command line:** `transfuse run Flows/Shop` runs a flow with `--env`, `--data`, `--iterations`, `--delay` and `--report FILE.xml|FILE.json`. `--report` saves the result for CI. Folder and request runs keep their order and flags.
+
 ## 2026-12-31
 
 Transfuse 0.19.0 adds more settings and gRPC in `transfuse run`, and fixes text with emoji and in other encodings. 0.20.0 shows the request that was sent, and replies as raw text and as bytes. 0.20.1 fixes the file dialogs on a Mac.

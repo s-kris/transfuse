@@ -108,6 +108,25 @@ priv fn dig(v: std.json.Value, path: str) -> Option<str> {
     if v.get_view(path[0..end].trim()) is .Some(item) { dig(item, rest) } else { .None }
 }
 
+/// The JSON value at a path, such as `data.id` or `users[0].name`.
+pub fn at_path(v: std.json.Value, path: str) -> Option<std.json.Value> {
+    if path.is_empty() { if v.is_null() { .Some(v.clone()) } else { .Some(v.clone()) } }
+    else if path.starts_with("[") {
+        let end = path.find("]") ?? 0
+        if end == 0 { return .None }
+        let i: Option<u64> = try std.num.parse_u64(path[1..end].trim())
+        let rest = after_dot(path, end + 1)
+        match i {
+            .Some(i) => match v.at_view(i) { .Some(item) => at_path(item.clone(), rest), .None => .None }
+            .None => .None
+        }
+    } else {
+        let end = std.num.min(path.find(".") ?? path.len(), path.find("[") ?? path.len())
+        let rest = after_dot(path, end)
+        match v.get_view(path[0..end].trim()) { .Some(item) => at_path(item.clone(), rest), .None => .None }
+    }
+}
+
 /// The path from `at` on, without the dot it starts with.
 priv fn after_dot(path: str, at: u64) -> str {
     let from_ = if at < path.len() && path.byte(at) == 46 { at + 1 } else { at }
