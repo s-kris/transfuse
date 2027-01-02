@@ -35,7 +35,7 @@ plain: goes
   on
 "#) else { assert false; return }
     assert v.encode() == r#"{"info":{"name":"a \"b\" é A","seq":"1.10"},"list":[{"name":"x: y","value":"it's"},{"name":"z","disabled":true,"data":"{\n  \"a\": 1\n\n}"}],"kept":"one\n\n","folded":"a b\nc\n","long":"one\n\ntwo three","none":null,"flow":["a","b, c",{"d":"1"}],"plain":"goes on"}"#
-    for bad in ["a: *x", "a: &x b: 1", "a: \"b", "a: 1\n   b: 2", "a: [1", "a\nb: 1", "a: [1, {b: 2]", "a: {b: &x 1}", "a: \"\\q\""] { assert read_yaml(bad) is .None }
+    for bad in ["a: *x", "a: &x b: 1", "a: \"b", "a: 1\n   b: 2", "a: [1", "a\nb: 1", "a: [1, {b: 2]", "a: {b: &x 1}", "a: \"\\q\"", "<<: {", "<<: {a: 1", "a: 1\n<<: {"] { assert read_yaml(bad) is .None }
 }
 
 test "YAML with names, types, brackets over more lines and numbers" {
