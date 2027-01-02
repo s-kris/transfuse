@@ -39,7 +39,9 @@ pick() { click 187 56; accept "$@"; }
 hotkey() { defaults write com.apple.symbolichotkeys AppleSymbolicHotKeys -dict-add "$1" "<dict><key>enabled</key><$2/><key>value</key><dict><key>type</key><string>standard</string><key>parameters</key><array><integer>32</integer><integer>49</integer><integer>1048576</integer></array></dict></dict>"; }
 hotkey 64 false; hotkey 61 true
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u; sleep 2
-start() { open -n --env HOME="$home" "$app"; sleep "$1"; pid=$(pgrep -f "$app/Contents/MacOS/transfuse") || fail 'opening'; }
+start() { open -n --env HOME="$home" "$app"; sleep "$1"; pid=$(pgrep -f "$app/Contents/MacOS/transfuse") || fail 'opening'; seen || fail 'showing the window'; }
+# A busy machine can need longer than that to show the window.
+seen() { for _ in $(seq 30); do hand window "$pid" > /dev/null && return; sleep 1; done; return 1; }
 start 6
 # The bash of macOS says that all is well when it stops at a name that isn't set, so only the last line says so.
 worked=
