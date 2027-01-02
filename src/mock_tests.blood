@@ -29,7 +29,12 @@ test "a mock server knows which request is meant" {
     assert fits("a/users/me", "/users/me") > fits("a/users/{{id}}", "/users/me")
     assert fits("a/users?page=2", "/users?page=2") > fits("a/users", "/users?page=2") && fits("a/users", "/users") >= fits("a/users?page=2", "/users")
     for (host, good) in [("localhost:3000", true), ("127.0.0.1:1", true), ("[::1]:1", true), ("app.localhost", true), ("10.0.2.2:4010", true), ("evil.test", false), ("localhost.evil.test", false), ("1.2.3.4.evil.test:80", false)] { assert is_here(host) == good }
-    for (origin, good) in [("http://localhost:3000", true), ("https://app.localhost", true), ("http://127.0.0.1:1", true), ("http://[::1]:1", true), ("http://192.168.1.4:5173", true), ("http://93.184.216.34", false), ("http://[2606::1]", false), ("https://evil.test", false), ("null", false), ("", false)] { assert is_near(origin) == good }
+    for (origin, good) in [
+        ("http://localhost:3000", true), ("https://app.localhost", true), ("http://127.0.0.1:1", true), ("http://[::1]:1", true), ("http://192.168.1.4:5173", true)
+        ("http://172.16.0.5:5173", true), ("http://172.17.0.1:5173", true), ("http://172.20.10.1:5173", true), ("https://172.31.255.255:8080", true)
+        ("http://172.15.255.255:5173", false), ("http://172.32.0.1:5173", false), ("http://172.170.0.1:5173", false), ("http://172.016.0.1:5173", false), ("http://172.16.0.256:5173", false), ("http://172.16", false)
+        ("http://93.184.216.34", false), ("http://[2606::1]", false), ("https://evil.test", false), ("null", false), ("", false)
+    ] { assert is_near(origin) == good }
 }
 
 test "a mock server answers with examples" {
@@ -49,6 +54,8 @@ test "a mock server answers with examples" {
             let (reply, line) = Ask.of(ask).answer(list, "/box", "Shop", "Local")
             assert reply.starts_with("HTTP/1.1 $status ") && reply.contains(part) && line.starts_with(status)
         }
+        assert Ask.of("GET /users HTTP/1.1\r\nOrigin: http://172.17.0.1:5173").answer(list, "/box", "Shop", "Local").0.contains("Access-Control-Allow-Origin: http://172.17.0.1:5173\r\n")
+        assert !Ask.of("GET /users HTTP/1.1\r\nOrigin: http://172.32.0.1:5173").answer(list, "/box", "Shop", "Local").0.contains("Access-Control")
         assert !Ask.of("GET /users HTTP/1.1\r\nOrigin: https://evil.test").answer(list, "/box", "Shop", "Local").0.contains("Access-Control")
         assert Ask.of("HEAD /users HTTP/1.1").answer(list, "/box", "Shop", "Local").0.ends_with("Content-Length: 3\r\n\r\n")
     }

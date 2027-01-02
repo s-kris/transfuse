@@ -191,7 +191,27 @@ fn is_near(origin: str) -> bool {
     if host.is_empty() || !is_here(host) { return false }
     if host.starts_with("[") { return host.starts_with("[::1]") }
     let first = host.byte(0)
-    first < 48 || first > 57 || host.starts_with("127.") || host.starts_with("10.") || host.starts_with("192.168.")
+    first < 48 || first > 57 || host.starts_with("127.") || host.starts_with("10.") || host.starts_with("192.168.") || is_private_172(host)
+}
+
+/// Whether `host` (maybe with a port) is an IPv4 address in `172.16.0.0/12`.
+priv fn is_private_172(host: str) -> bool {
+    let name = host[0..host.find(":") ?? host.len()].clone()
+    let parts = name.split(".")
+    if parts.len() != 4 || parts[0] != "172" || parts[1].len() != 2 { return false }
+    let second = parse_octet(parts[1])
+    second >= 16 && second <= 31 && parse_octet(parts[2]) >= 0 && parse_octet(parts[3]) >= 0
+}
+
+priv fn parse_octet(s: str) -> i64 {
+    if s.is_empty() || s.len() > 3 || (s.len() > 1 && s.byte(0) == 48) { return -1 }
+    let n: i64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return -1 }
+        n = n * 10 + (b - 48).to_i64()
+    }
+    if n <= 255 { n } else { -1 }
 }
 
 /// The request that fits best, and its example. One with an example wins over one without.
