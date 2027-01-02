@@ -11,7 +11,7 @@ if [ -z "${BLOOD_CC:-}" ] && [ -x .toolchain/bin/clang ]; then
   if [ -x .toolchain/bin/ld64.lld ]; then
     cp tools/clang.sh .toolchain/bin/clang-small
     export BLOOD_CC="$PWD/.toolchain/bin/clang-small"
-    OVERLAY=$(python3 tools/pack-shaders.py build/shaders)
+    OVERLAY=$(python3 tools/pack-shaders.py build/shaders${1:+-$1} ${1:-})
     export OVERLAY
     lto=full
   fi
@@ -21,6 +21,8 @@ export SDKROOT
 app="build/Transfuse.app"
 target="arm64-apple-macosx15.0"
 if [ "${1:-}" = intel ]; then
+  # Without the changed shaders, a real Intel Mac shows no text (anomalyco/blood#13371).
+  [ -n "${OVERLAY:-}" ] || { echo "The app for Intel needs the compiler that tools/toolchain.sh gets. Run that first, without BLOOD_CC."; exit 1; }
   app="build/intel/Transfuse.app"
   target="x86_64-apple-macosx15.0"
   export BLOOD_CPU=x86-64

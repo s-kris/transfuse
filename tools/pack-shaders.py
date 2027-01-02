@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Packs the programs that Blood's ui package gives to the graphics card. Only for Mac and Windows.
 
-Usage: pack-shaders.py FOLDER. Prints the path of a file for clang's -ivfsoverlay.
+Usage: pack-shaders.py FOLDER [intel]. Prints the path of a file for clang's -ivfsoverlay.
 
 The ui package has them as arrays in C headers, 166 KB on a Mac. This makes headers that hold them
 packed, and unpack them with what the system has the first time they are used. The file for clang
 puts these headers in the place of the first ones, so the package itself stays as it is.
 Each array keeps its name and its sizeof.
+
+With "intel", it leaves out the programs that are ready to use, and the Mac compiles them from their source when
+the app opens. On real Intel Macs the ready ones draw no text, without an error (anomalyco/blood#13371).
 """
 import ctypes, json, lzma, os, re, sys
 
@@ -71,6 +74,7 @@ def content(body, folder):
 
 ARRAY = re.compile(r"static const (char|unsigned char|uint8_t) (\w+)\[\] = \{\n(.*?)\};\n", re.S)
 windows = os.name == "nt"
+intel = sys.argv[2:] == ["intel"]
 into = os.path.abspath(sys.argv[1])
 os.makedirs(into, exist_ok=True)
 lock = open("package.lock").read()
@@ -85,6 +89,12 @@ names = ["shaders_dxil.inc"] if windows else ["shaders_msl.h", "shaders_metallib
 all_bytes, fields, macros, files = b"", "", "", []
 for name in names:
     text = open(os.path.join(folder, name), encoding="utf-8").read()
+    if intel and name == "shaders_metallib.inc":
+        # The ui package only uses the ready ones if this is the hash of the source.
+        text, hashes = re.subn(r'(ui_metallib_source_hash\[\] = )"(\\x\w\w){32}"', lambda m: m[1] + '"' + "\\x00" * 32 + '"', text)
+        text, libraries = re.subn(r'#embed "shaders.metallib"', "0", text)
+        if (hashes, libraries) != (1, 1):
+            sys.exit("pack-shaders.py: can't leave out the ready programs, because the ui package has changed")
     for kind, array, body in ARRAY.findall(text):
         data = content(body, folder)
         fields += f"    {kind} {array}[{len(data)}];\n"
