@@ -413,7 +413,7 @@ $was = $env:USERPROFILE
 if ($LASTEXITCODE) { Fail 'making a repository' }
 GitOpen $one; Start-Sleep 3; Shot git-line
 Click 192 ($high - 59); Start-Sleep -Milliseconds 500; Shot git-push      # Push 3, under the list
-At 0 106; Keys 'Change the orders'; At 235 148                            # The message, and Push
+At 0 125; Keys 'Change the orders'; At 235 167                            # The message, and Push
 Start-Sleep 5; Shot git-clash
 At 121 23; Start-Sleep -Milliseconds 400; At 223 80                       # Keep mine, and Continue
 if (!(WaitFor { (Hub '2 Create').Contains('by=me') })) { Fail 'pushing the version that the user has chosen' }

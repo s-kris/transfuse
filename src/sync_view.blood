@@ -198,6 +198,8 @@ priv fn clash_page(s: App, mut v: ui.View<Msg>) {
     }
 }
 
+fn address_id() -> ui.Id { pop_id("git").child("all").child("where").child("address") }
+
 priv fn connect_page(s: App, mut v: ui.View<Msg>) {
     let p = s.paint()
     let g = s.git

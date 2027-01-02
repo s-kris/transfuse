@@ -70,6 +70,8 @@ pub struct Sync {
     /// Whether to look for git itself, and whether this is a Flatpak or a snap, which can't reach it.
     find: bool = false
     boxed: bool = false
+    /// Whether the address has to get the keyboard. It loses it while the app looks at the address.
+    field: bool = false
     /// When to look at the folder again, and whether to ask the server too. That was done last at `fetched_ms`.
     look_ms: Option<u64> = .Some(0)
     ask_server: bool = true
@@ -126,10 +128,12 @@ pub fn App.on_git(mut s: App, move msg: GitMsg) needs { std.sys.Fs } {
             s.git.off = s.git.typed.clone()
             s.git.message = ""
             s.git.page = .Push
+            // This can change a file, which the list then has too.
+            let _ = transfuse.keep_ignored(s.folder)
+            s.look_soon(0)
         }
         .PushNow => {
             if !s.git.can_push() || !s.git_stored() { return }
-            let _ = transfuse.keep_ignored(s.folder)
             let files = s.git.ticked()
             s.git_go(transfuse.GitAsk { op: if files.is_empty() { "fetch" } else { "commit" }, folder: s.folder.clone(), message: s.git.message.trim().clone(), files }, true)
         }
@@ -159,6 +163,7 @@ pub fn App.on_git(mut s: App, move msg: GitMsg) needs { std.sys.Fs } {
         .Connect => {
             s.settings = false
             s.git.page = .Connect
+            s.git.field = true
             s.git.checked = ""
             s.git.trouble = ""
             s.git.find = true
@@ -238,7 +243,11 @@ pub fn App.git_done(mut s: App, ask: transfuse.GitAsk, said: transfuse.GitSaid) 
         if ask.folder != s.folder || s.git.page == .Busy { return }
         s.git.said = said.clone()
         if said.kind == "trouble" && said.branch.is_empty() { s.git.said.stuck = said.trouble.clone() }
-        if s.git.page == .Push { s.find_typed() }
+        if s.git.page == .Push {
+            let had = s.git.typed.clone()
+            s.find_typed()
+            for path in s.git.typed { if !had.contains(path) && !s.git.off.contains(path) { s.git.off.push(path.clone()) } }
+        }
         return
     }
     if ask.op != "check" && ask.op != "clone" && said.kind != "nogit" { s.git.said = transfuse.GitSaid { kind: if said.branch.is_empty() { said.kind.clone() } else { "ok" }, ..said.clone() } }
@@ -266,6 +275,7 @@ pub fn App.git_done(mut s: App, ask: transfuse.GitAsk, said: transfuse.GitSaid) 
         s.git.checked = said.kind.clone()
         if s.git.to.is_empty() || said.kind == "full" { s.git.to = s.free_place(transfuse.split_name(s.home.replace("\\", "/")).0) }
         s.git.page = .Connect
+        s.git.field = true
         return
     }
     if ask.op == "clone" {

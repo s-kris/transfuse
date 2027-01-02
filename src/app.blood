@@ -236,6 +236,8 @@ pub enum Msg {
     Cert { i: u64, cert: Option<transfuse.Cert> }
     /// Something about git.
     Git(GitMsg)
+    /// Gives the keyboard to the address of a repository.
+    GitField
     /// Shows the folder with the saved requests.
     ShowFolder
     Url(str)
@@ -1572,6 +1574,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             s.store_certs()
         }
         .Git(m) => s.on_git(move m)
+        .GitField => { s.git.field = false; cmds.focus(address_id()) }
         .ShowFolder => s.show_folder = true
         .Again(i) => {
             if i >= s.past.len() { return }
@@ -3748,6 +3751,7 @@ pub fn main() -> u8 {
                     sh.window_with(ui.app.MAIN, "Transfuse", window_spec(s, open_w, open_h))
                     sh.on_quit(.Quit)
                     sh.at("start", 0, .Start)
+                    if s.git.field { sh.at("address", 0, .GitField) }
                 },
                 { _w, s, mut v => draw(s, mut v) },
                 { mut s, move msg, mut cmds =>

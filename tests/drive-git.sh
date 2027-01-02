@@ -12,7 +12,7 @@ use_git() {
     git_open "$home"
     sleep 2; shot git-line
     at -397 311; sleep .4; shot git-push          # Push 3, under the list
-    at 0 106; say 'Change the orders'; at 235 148 # The message, and Push
+    at 0 125; say 'Change the orders'; at 235 167 # The message, and Push
     sleep 3; shot git-clash
     grep -q 'by=me' "$home/Transfuse/Shop/Orders/2 Create.http" || fail 'leaving the files alone until the user has chosen'
     at 121 23; sleep .3; at 223 80                # Keep mine, and Continue
