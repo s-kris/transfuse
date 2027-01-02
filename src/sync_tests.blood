@@ -110,6 +110,8 @@ test "connect, push, get them somewhere else and pull, in the window" {
         std.sys.Fs.make_dir_all("$at/me/Transfuse")?
         let cmd = std.sys.argv_command([git.clone(), "init", "-q", "--bare", "$at/hub.git"])
         let _ = std.sys.Process.run_status(cmd)?
+        // Many servers still expect another name for the branch than the one that the app makes.
+        let _ = std.sys.Process.run_status(std.sys.argv_command([git.clone(), "--git-dir", "$at/hub.git", "symbolic-ref", "HEAD", "refs/heads/master"]))?
         transfuse.save("$at/me/Transfuse", "Shop/A", transfuse.Request { url: "a.test/1" })?
         let r = Rig { s: App.start("$at/me/Transfuse"), w: ui.Scene.open<Msg>(2048, 1180.0, 740.0), sh: ui.FakeShell {} }
         r.w.prefer(.Instant)

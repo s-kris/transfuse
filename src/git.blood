@@ -565,8 +565,15 @@ priv fn Git.fetch_all(g: Git, ask: GitAsk, net: u64) -> GitSaid needs { std.sys.
         .Ok(_) => {}
         .Err(why) => { forget_clone(ask.to); fail why }
     }
-    // Nobody else's proxy, cookies or permissions.
     let now = Git { at: part.clone(), ..g.clone() }.open()?
+    // The server can name a branch that nobody has pushed. Then git checks out nothing.
+    if now.head.is_empty() {
+        let all = now.ask(["for-each-ref", "--format=%(refname)", "refs/remotes/origin"]).lines()
+        let first = "refs/remotes/origin/main"
+        if !all.contains(first) { first = if all.is_empty() { "" } else { all[0].clone() } }
+        if !first.is_empty() { let _ = now.must(["checkout", "-q", "-B", first[20..first.len()].clone(), "--track", first.clone()])? }
+    }
+    // Nobody else's proxy, cookies or permissions.
     for p in parts_of(now.must(["ls-files", "-z"])?) { if is_personal(p) { let _: Option<()> = try std.sys.Fs.remove("$part/$p") } }
     if (try std.sys.Fs.rename(part, ask.to)) is .Err(_) { forget_clone(ask.to); fail GitStop { why: "Could not make ${ask.to}" } }
     if name.is_empty() || !keep_ignored(ask.to) { fail GitStop { why: "Could not write to ${ask.to}" } }
