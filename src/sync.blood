@@ -1,0 +1,409 @@
+/// Pull, push and connect in the window. `src/git.blood` does the work, and `src/sync_view.blood` draws it.
+namespace transfuse.app
+
+/// The pop-up about git that is open. `Busy` is while something goes on that the user waits for.
+@derive(Copy, Eq)
+pub enum GitPage { None, Busy, Push, Arrived, Clash, Connect, Failed, NoGit }
+
+pub enum GitMsg {
+    /// Opens the page about what to push, and pushes it.
+    Push
+    PushNow
+    Pull
+    Shut
+    /// Stops what goes on, as long as it only waits for another computer.
+    Stop
+    Message(str)
+    /// Ticks a file, or moves what was typed into it to a private one.
+    Tick(str)
+    KeepPrivate(str)
+    /// Which version of a file to keep.
+    Pick { path: str, mine: bool }
+    GoOn
+    /// Starts all over what didn't work.
+    Retry
+    /// Reads the first script that changed, or lets all of them run.
+    ReadScript
+    LetScripts
+    /// The page to connect the folder, its address, and what its button does.
+    Connect
+    Address(str)
+    Join
+    /// Shows a page in the browser, or starts Apple's installer.
+    Web(str)
+    Install
+    CopyInstall
+}
+
+/// Everything about git in the window. `main` takes `want`, `stop`, `web`, `install` and `find` from here.
+pub struct Sync {
+    said: transfuse.GitSaid = transfuse.GitSaid {}
+    page: GitPage = .None
+    want: Option<transfuse.GitAsk> = .None
+    /// The step that is going on.
+    now: Option<transfuse.GitAsk> = .None
+    /// What the user has started, whether it ends with a push, and whether it was late once.
+    first: transfuse.GitAsk = transfuse.GitAsk {}
+    push: bool = false
+    again: bool = false
+    stop: bool = false
+    message: str = ""
+    /// The files that stay here, and the ones with a password or a token typed into them.
+    off: Vec<str> = []
+    typed: Vec<str> = []
+    came: Vec<transfuse.GitFile> = []
+    clash: Vec<transfuse.GitFile> = []
+    mine: Vec<str> = []
+    theirs: Vec<str> = []
+    /// Files that came and have a script that nobody here has read, and their collections.
+    unread: Vec<str> = []
+    roots: Vec<str> = []
+    trouble: str = ""
+    detail: str = ""
+    signin: bool = false
+    url: str = ""
+    /// Where a repository that has something in it goes, and what a look at the address said: `empty` or `full`.
+    to: str = ""
+    checked: str = ""
+    web: Option<str> = .None
+    install: bool = false
+    /// Whether to look for git itself, and whether this is a Flatpak or a snap, which can't reach it.
+    find: bool = false
+    boxed: bool = false
+    /// Whether the address has to get the keyboard. It loses it while the app looks at the address.
+    field: bool = false
+    /// When to look at the folder again, and whether to ask the server too. That was done last at `fetched_ms`.
+    look_ms: Option<u64> = .Some(0)
+    ask_server: bool = true
+    fetched_ms: u64 = 0
+}
+
+/// How long to wait after a click or a key, and between two times that the app asks the server by itself.
+priv const LOOK_LATER_MS: u64 = 1500
+priv const FETCH_MS: u64 = 300_000
+
+/// Whether a pop-up of its own is open.
+pub fn Sync.up(g: Sync) -> bool { g.page != .None }
+
+/// How many files wait to be pushed.
+pub fn Sync.to_push(g: Sync) -> u64 { g.said.dirty.len() + g.said.ready.len() }
+
+/// Whether the folder can be pulled and pushed as it is.
+pub fn Sync.works(g: Sync) -> bool { g.said.kind != "off" && g.said.kind != "nogit" && g.said.stuck.is_empty() && !g.said.address.is_empty() }
+
+/// Whether this is a repository that no server knows yet.
+pub fn Sync.loose(g: Sync) -> bool { !g.said.branch.is_empty() && g.said.address.is_empty() }
+
+pub fn Sync.ticked(g: Sync) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in g.said.dirty { if !g.off.contains(f.path) { out.push(f.path.clone()) } }
+    out
+}
+
+/// Whether the button to push does something: with files it needs a message, and commits that are there have one.
+pub fn Sync.can_push(g: Sync) -> bool { if g.ticked().is_empty() { g.said.ahead > 0 } else { !g.message.trim().is_empty() } }
+
+pub fn Sync.chosen(g: Sync) -> bool { for f in g.clash { if !g.mine.contains(f.path) && !g.theirs.contains(f.path) { return false } }; true }
+
+/// Begins something that the user waits for.
+priv fn App.git_go(mut s: App, ask: transfuse.GitAsk, push: bool) {
+    s.git.first = ask.clone()
+    s.git.push = push
+    s.git.again = false
+    s.git.stop = false
+    s.git.came = []
+    s.git.trouble = ""
+    s.git.detail = ""
+    s.git.page = .Busy
+    s.git.want = .Some(ask.clone())
+}
+
+pub fn App.on_git(mut s: App, move msg: GitMsg) needs { std.sys.Fs } {
+    if s.git.page == .Busy && !(msg is .Stop) { return }
+    match move msg {
+        .Push => {
+            if !s.git_stored() { return }
+            s.git_ignores()
+            s.git.off = []
+            s.find_typed()
+            s.git.off = s.git.typed.clone()
+            s.git.message = ""
+            s.git.page = .Push
+        }
+        .PushNow => {
+            if !s.git.can_push() || !s.git_stored() { return }
+            let files = s.git.ticked()
+            s.git_go(transfuse.GitAsk { op: if files.is_empty() { "fetch" } else { "commit" }, folder: s.folder.clone(), message: s.git.message.trim().clone(), files }, true)
+        }
+        .Pull => if s.git_stored() { s.git_go(transfuse.GitAsk { op: "fetch", folder: s.folder.clone() }, false) }
+        .Shut => s.git.page = .None
+        .Stop => if s.git.page == .Busy && s.git_can_stop() { s.git.want = .None; s.git.stop = true; s.git.page = .None; s.look_soon(0) }
+        .Message(t) => s.git.message = move t
+        .Tick(path) => if s.git.off.contains(path) { s.git.off = all_but(s.git.off, path) } else { s.git.off.push(move path) }
+        .KeepPrivate(path) => s.git_private(path)
+        .Pick { path, mine } => {
+            s.git.mine = all_but(s.git.mine, path)
+            s.git.theirs = all_but(s.git.theirs, path)
+            if mine { s.git.mine.push(move path) } else { s.git.theirs.push(move path) }
+        }
+        .GoOn => if s.git.page == .Clash && s.git.chosen() && s.git_stored() {
+            let (first, push) = (s.git.first.clone(), s.git.push)
+            s.git_go(transfuse.GitAsk { op: "merge", folder: s.folder.clone(), mine: s.git.mine.clone(), theirs: s.git.theirs.clone() }, push)
+            s.git.first = first
+        }
+        .Retry => { let (first, push) = (s.git.first.clone(), s.git.push); if first.op == "check" { s.git.page = .Connect } else { s.git_go(first, push) } }
+        .ReadScript => s.read_script()
+        .LetScripts => {
+            for root in s.git.roots { if !transfuse.let_run(s.folder, root, .Some(true)) { s.trouble = "Could not save to ${s.folder}" } }
+            s.show_vars()
+            s.git.page = .None
+        }
+        .Connect => {
+            s.settings = false
+            s.git.page = .Connect
+            s.git.field = true
+            s.git.checked = ""
+            s.git.trouble = ""
+            s.git.find = true
+        }
+        .Address(t) => { s.git.url = move t; s.git.checked = ""; s.git.trouble = "" }
+        .Join => {
+            let url = transfuse.full_address(s.git.url)
+            if url.is_empty() { return }
+            if s.git.checked.is_empty() { s.git_go(transfuse.GitAsk { op: "check", folder: s.folder.clone(), url }, false); return }
+            if s.git.checked == "empty" { if s.git_stored() { s.git_go(transfuse.GitAsk { op: "link", folder: s.folder.clone(), url }, false) } }
+            else if s.git_stored() { s.git_go(transfuse.GitAsk { op: "clone", folder: s.folder.clone(), url, to: s.git.to.clone() }, false) }
+        }
+        .Web(url) => s.git.web = .Some(move url)
+        .Install => s.git.install = true
+        .CopyInstall => s.copied = .Some("sudo apt install git")
+    }
+}
+
+priv fn all_but(list: Vec<str>, one: str) -> Vec<str> { let out: Vec<str> = []; for x in list { if x != one { out.push(x.clone()) } }; out }
+
+/// Whether what goes on can be stopped. While files in the folder change, which is over in a moment, it can't.
+pub fn App.git_can_stop(s: App) -> bool {
+    if s.git.now is .Some(ask) { ask.quiet || transfuse.git_waits(ask.op) } else { true }
+}
+
+/// Git only sees what is in the files.
+priv fn App.git_stored(mut s: App) -> bool needs { std.sys.Fs } {
+    if s.store() { return true }
+    if s.clash || s.clash_vars { s.trouble = "Choose which version to keep first" }
+    s.git.page = .None
+    false
+}
+
+/// Tells git what never goes. If that changes the file, it is in the list right away, so nothing moves under the mouse later.
+priv fn App.git_ignores(mut s: App) needs { std.sys.Fs } {
+    let path = std.path.join(s.folder, ".gitignore")
+    let was = transfuse.read_text(path)
+    if !transfuse.keep_ignored(s.folder) || transfuse.read_text(path) == was { return }
+    for f in s.git.said.dirty { if f.path == ".gitignore" { return } }
+    let all: Vec<transfuse.GitFile> = [transfuse.GitFile { path: ".gitignore", how: if was is .None { "New" } else { "Changed" } }]
+    for f in s.git.said.dirty { all.push(f.clone()) }
+    s.git.said.dirty = all
+}
+
+/// Finds passwords and tokens in what would go out.
+priv fn App.find_typed(mut s: App) needs { std.sys.Fs } {
+    s.git.typed = []
+    for f in s.git.said.dirty {
+        if f.how == "Deleted" { continue }
+        let text = transfuse.read_text(std.path.join(s.folder, f.path)) ?? ""
+        if if f.path.ends_with(".http") { transfuse.has_typed(transfuse.Request.from_file(text)) } else { f.path.ends_with(".env") && transfuse.has_typed_values(text) } { s.git.typed.push(f.path.clone()) }
+    }
+}
+
+priv fn App.git_private(mut s: App, path: str) needs { std.sys.Fs } {
+    let at = std.path.join(s.folder, path)
+    let text = transfuse.read_text(at) ?? ""
+    let new: Option<str> = if path.ends_with(".http") {
+        let name = path[0..path.len() - 5].clone()
+        if transfuse.keep_typed(s.folder, name, transfuse.Request.from_file(text), s.saved) is .Some(r) { .Some(r.to_file()) } else { .None }
+    } else { transfuse.keep_typed_values(s.folder, path, text) }
+    let done = if new is .Some(new) { (try transfuse.replace_file(at, new)) is .Ok(_) } else { false }
+    if !done { s.git.page = .None; s.trouble = "Could not save a private file to ${s.folder}"; return }
+    s.look_again()
+    s.find_typed()
+    if !s.git.typed.contains(path) { s.git.off = all_but(s.git.off, path) }
+    // There can be a new name in the file with the values.
+    s.look_soon(0)
+}
+
+/// Looks at the folder again in a moment, if it is in a repository.
+pub fn App.look_soon(mut s: App, ms: u64) { s.git.look_ms = .Some(ms) }
+
+/// After a click or a key. It waits until the user does nothing for a moment.
+pub fn App.git_touched(mut s: App, now: u64) { if s.git.said.kind != "off" { s.look_soon(now + LOOK_LATER_MS) } }
+
+/// The user is back in this window, so another program can have changed the folder.
+pub fn App.git_back(mut s: App, now: u64) {
+    s.look_soon(0)
+    if now > s.git.fetched_ms + FETCH_MS { s.git.ask_server = true }
+}
+
+/// Takes in how a step went. Gives nothing, but `want` can have the next one.
+pub fn App.git_done(mut s: App, ask: transfuse.GitAsk, said: transfuse.GitSaid) needs { std.sys.Fs } {
+    s.git.now = .None
+    if ask.quiet {
+        // The user can have opened another folder in the meantime.
+        if ask.folder != s.folder || s.git.page == .Busy { return }
+        s.git.said = said.clone()
+        if said.kind == "trouble" && said.branch.is_empty() { s.git.said.stuck = said.trouble.clone() }
+        if s.git.page == .Push {
+            let had = s.git.typed.clone()
+            s.find_typed()
+            for path in s.git.typed { if !had.contains(path) && !s.git.off.contains(path) { s.git.off.push(path.clone()) } }
+        }
+        return
+    }
+    if ask.op != "check" && ask.op != "clone" && said.kind != "nogit" { s.git.said = transfuse.GitSaid { kind: if said.branch.is_empty() { said.kind.clone() } else { "ok" }, ..said.clone() } }
+    if !said.arrived.is_empty() { s.git.came = said.arrived.clone() }
+    if ask.op == "merge" { s.look_again() }
+    let next = transfuse.git_next(ask, said, s.git.push, s.git.again)
+    if said.late { s.git.again = true }
+    if next is .Some(next) { s.git.want = .Some(next.clone()); return }
+    if said.kind == "nogit" { s.git.page = .NoGit; return }
+    if said.kind == "trouble" {
+        s.git.trouble = said.trouble.clone()
+        s.git.detail = said.detail.clone()
+        s.git.signin = said.signin
+        s.git.page = .Failed
+        return
+    }
+    if said.kind == "clash" {
+        s.git.clash = said.clash.clone()
+        s.git.mine = []
+        s.git.theirs = []
+        s.git.page = .Clash
+        return
+    }
+    if ask.op == "check" {
+        s.git.checked = said.kind.clone()
+        if s.git.to.is_empty() || said.kind == "full" { s.git.to = s.free_place(transfuse.split_name(s.home.replace("\\", "/")).0) }
+        s.git.page = .Connect
+        s.git.field = true
+        return
+    }
+    if ask.op == "clone" {
+        let to = ask.to.clone()
+        s.git.page = .None
+        s.move_to(to)
+        if !s.place_trouble.is_empty() { s.git.trouble = s.place_trouble.clone(); s.git.detail = ""; s.git.signin = false; s.git.page = .Failed }
+        return
+    }
+    if ask.op == "link" {
+        s.git.page = .None
+        s.on_git(.Push)
+        s.git.message = "Add the requests"
+        return
+    }
+    s.git.page = if s.git.came.is_empty() { .None } else { .Arrived }
+    s.find_unread()
+}
+
+/// A folder for what comes from the address, beside others in `around`.
+priv fn App.free_place(s: App, around: str) -> str needs { std.sys.Fs } {
+    let name = transfuse.file_name(transfuse.split_name(transfuse.short_address(transfuse.full_address(s.git.url))).1)
+    if name.is_empty() { name = "Requests" }
+    let to = "$around/$name"
+    let n: u64 = 2
+    while std.sys.Fs.exists(to) catch { _ => false } { to = "$around/$name $n"; n += 1 }
+    if transfuse.WINDOWS { to.replace("/", "\\") } else { to }
+}
+
+/// The user has picked a folder to put the new one in.
+pub fn App.git_place(mut s: App, around: str) needs { std.sys.Fs } { s.git.to = s.free_place(around.replace("\\", "/")) }
+
+/// The code of the scripts in a file, if it has some.
+priv fn App.codes_in(s: App, path: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = transfuse.read_text(std.path.join(s.folder, path)) ?? ""
+    let out: Vec<str> = []
+    if path.ends_with(".http") { let r = transfuse.Request.from_file(text); out.push(r.before); out.push(r.after) } else if path.ends_with(".js") { out.push(text) }
+    let some: Vec<str> = []
+    for code in out { if !code.trim().is_empty() { some.push(code.clone()) } }
+    some
+}
+
+/// Finds the scripts that came and are off until someone reads them. In a collection that never ran any, all of them are off anyway.
+priv fn App.find_unread(mut s: App) needs { std.sys.Fs } {
+    s.git.unread = []
+    s.git.roots = []
+    for f in s.git.came {
+        let root = transfuse.root_of(f.path)
+        if transfuse.may_run(s.folder, root) != .Some(true) { continue }
+        let new = false
+        for code in s.codes_in(f.path) { if !transfuse.is_read(s.folder, code) { new = true } }
+        if !new { continue }
+        s.git.unread.push(f.path.clone())
+        if !s.git.roots.contains(root) { s.git.roots.push(root) }
+    }
+}
+
+priv fn App.read_script(mut s: App) needs { std.sys.Fs } {
+    s.git.page = .None
+    for path in s.git.unread {
+        if !path.ends_with(".http") { continue }
+        for k in 0..s.saved.len() {
+            if "${s.saved[k].name}.http" != path || !s.leave() { continue }
+            s.unfold(s.saved[k].name.clone())
+            s.open_saved(k)
+            s.ask = if !s.before.text.trim().is_empty() && !transfuse.is_read(s.folder, s.before.text) { .Before } else { .After }
+            return
+        }
+    }
+    // The script of a folder is only a file.
+    s.show_folder = true
+}
+
+/// Goes on with git. Says whether there is something new to show.
+fn sync(mut s: App, mut errand: Option<transfuse.Errand>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let new = false
+    if s.git.web is .Some(url) { let _ = transfuse.open_page(url); s.git.web = .None }
+    if s.git.install { s.git.install = false; let _ = transfuse.start_apart(["/usr/bin/xcode-select", "--install"]) }
+    if s.git.find {
+        s.git.find = false
+        s.git.boxed = std.sys.Env.var("FLATPAK_ID") is .Some(_) || std.sys.Env.var("SNAP") is .Some(_)
+        if transfuse.find_git() is .None { s.git.page = .NoGit; new = true }
+    }
+    if std.mem.replace(mut errand, .None) is .Some(e) {
+        // What the user waits for doesn't wait for a look that nobody asked for.
+        if s.git.stop || (e.ask.quiet && s.git.want is .Some(_)) {
+            let to = if e.ask.op == "clone" { e.ask.to.clone() } else { "" }
+            transfuse.Errand.drop(move e)
+            if !to.is_empty() { transfuse.forget_clone(to) }
+            s.git.now = .None
+            new = true
+        } else if e.pump() {
+            let (ask, said) = transfuse.Errand.finish(move e)
+            s.git_done(ask, said)
+            new = true
+        } else {
+            if std.mem.replace(mut errand, .Some(move e)) is .Some(old) { transfuse.Errand.drop(move old) }
+            return new
+        }
+    }
+    s.git.stop = false
+    let now = transfuse.now_ms()
+    let next = s.git.want.clone()
+    s.git.want = .None
+    if next is .None && s.git.page != .Busy && s.git.look_ms is .Some(at) && now >= at {
+        s.git.look_ms = .None
+        if transfuse.repo_of(s.folder) is .None { new = new || s.git.said.kind != "off"; s.git.said = transfuse.GitSaid {} }
+        else { next = .Some(transfuse.GitAsk { folder: s.folder.clone(), quiet: true }) }
+    }
+    // The first look is quick, so the line is there before the server answers.
+    if next is .None && s.git.page != .Busy && s.git.ask_server && s.git.look_ms is .None && s.git.works() {
+        s.git.ask_server = false
+        s.git.fetched_ms = now
+        next = .Some(transfuse.GitAsk { op: "fetch", folder: s.folder.clone(), quiet: true })
+    }
+    let .Some(next) = next else { return new }
+    if transfuse.Errand.open(s.carry.exe ?? "", next) is .Some(e) {
+        s.git.now = .Some(next)
+        if std.mem.replace(mut errand, .Some(move e)) is .Some(old) { transfuse.Errand.drop(move old) }
+    } else { s.git_done(next, transfuse.GitSaid { kind: "trouble", trouble: "Git couldn't start." }) }
+    true
+}

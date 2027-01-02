@@ -16,6 +16,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr w, int x, int y, int width, int height, bool paint);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w, int how);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w, out R r);
     public static R Rect(IntPtr w) { R r; GetWindowRect(w, out r); return r; }
     public static string Size(IntPtr w) { R r; GetWindowRect(w, out r); return (r.X2 - r.X) + " x " + (r.Y2 - r.Y); }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -255,12 +256,12 @@ Set-Content "$box\.updates" off
 $p = Start-Process $App -PassThru
 [void](WaitFor { $p.Refresh(); $p.MainWindowHandle -ne 0 }); Start-Sleep 2; Front
 Keys '^,'; Start-Sleep -Milliseconds 300; OpenGroup 3
-Click 860 486; Pick "$HOME\kept.zip" keep
+Click 860 544; Pick "$HOME\kept.zip" keep
 if (!(WaitFor { Test-Path "$HOME\kept.zip" })) { Fail 'saving a backup' }
 Start-Sleep -Milliseconds 500; Shot kept
 Remove-Item "$box\Billing\Pay.http"
-Click 780 480; Pick "$HOME\kept.zip" restore
-Start-Sleep -Milliseconds 500; Shot restore-ask; Click 878 492
+Click 780 538; Pick "$HOME\kept.zip" restore
+Start-Sleep -Milliseconds 500; Shot restore-ask; Click 878 550
 if (!(WaitFor { Test-Path "$box\Billing\Pay.http" })) { Fail 'restoring a backup' }
 if (!(Get-ChildItem $box -Filter *.zip)) { Fail 'keeping what was there before restoring' }
 Start-Sleep -Milliseconds 500; Shot restored
@@ -397,6 +398,36 @@ OpenAgain; Shot maximised-zoom
 if (![Win]::IsZoomed($p.MainWindowHandle) -or !(SendShows)) { Fail 'opening maximised with a zoom' }
 CloseIt 'a maximised window with a zoom'
 if ($outside) { Fail "keeping the window on the screen: $($outside -join ', ')" }
+
+# The requests in git. The places in the pop-ups are counted from the middle of the window.
+$bash = "$env:ProgramFiles\Git\bin\bash.exe"; $one = "$env:RUNNER_TEMP\git one"; $two = "$env:RUNNER_TEMP\git two"
+function At($x, $y) { Click ([int]($wide / 2) + $x) ([int]($high / 2) + $y) }
+function GitOpen($at) {
+    $env:USERPROFILE = $at; OpenAgain
+    $s = New-Object Win+R; [void][Win]::GetClientRect($p.MainWindowHandle, [ref]$s); $script:wide = $s.X2; $script:high = $s.Y2
+    Write-Host "Git: the inside of the window is $wide x $high"
+}
+function Hub($name) { "$(git -C "$one\hub.git" show "main:Shop/Orders/$name.http" 2>$null)" }
+$was = $env:USERPROFILE
+& $bash "$($PSScriptRoot.Replace('\', '/'))/git-home.sh" $one.Replace('\', '/')
+if ($LASTEXITCODE) { Fail 'making a repository' }
+GitOpen $one; Start-Sleep 3; Shot git-line
+Click 192 ($high - 59); Start-Sleep -Milliseconds 500; Shot git-push      # Push 3, under the list
+At 0 125; Keys 'Change the orders'; At 235 167                            # The message, and Push
+Start-Sleep 5; Shot git-clash
+At 121 23; Start-Sleep -Milliseconds 400; At 223 80                       # Keep mine, and Continue
+if (!(WaitFor { (Hub '2 Create').Contains('by=me') })) { Fail 'pushing the version that the user has chosen' }
+Start-Sleep 3; Shot git-arrived
+if (!(Hub '1 Read').Contains('text/plain') -or !(Test-Path "$one\Transfuse\Shop\Orders\5 Update.http")) { Fail 'pulling and pushing' }
+if (Hub '4 Refund') { Fail 'keeping a typed token here' }
+At 241 56; Keys '^,'; Start-Sleep -Milliseconds 300; OpenGroup 3; Shot git-settings; CloseIt 'after using git'
+New-Item -ItemType Directory -Force "$two\Transfuse" | Out-Null; Set-Content "$two\Transfuse\.updates" off
+GitOpen $two; Keys '^,'; Start-Sleep -Milliseconds 300; OpenGroup 3; At 372 -139; Start-Sleep -Milliseconds 600
+At 0 19; Keys "$one\hub.git"; Shot git-connect; Keys '{ENTER}'; Start-Sleep 4; Shot git-full
+Keys '{ENTER}'
+if (!(WaitFor { Test-Path "$two\hub\Shop\Health.http" })) { Fail 'getting the requests of a repository' }
+Start-Sleep 2; Shot git-got; CloseIt 'after getting a repository'
+$env:USERPROFILE = $was
 
 # Updates it the way the app does: the installer starts first, waits for the app to close, and opens the new one.
 $setup = "$PWD\build\transfuse-windows-x86_64-setup.exe"

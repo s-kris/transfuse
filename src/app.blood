@@ -30,6 +30,8 @@ pub enum Want {
     Folder
     /// Where to save a file for someone else.
     Share
+    /// The folder to put a repository in.
+    Clone
 }
 
 /// A backup that was picked, until the user says yes or no.
@@ -232,6 +234,10 @@ pub enum Msg {
     Proxy(str)
     /// A client certificate, by its place in the list. The next place adds one, and nothing removes it.
     Cert { i: u64, cert: Option<transfuse.Cert> }
+    /// Something about git.
+    Git(GitMsg)
+    /// Gives the keyboard to the address of a repository.
+    GitField
     /// Shows the folder with the saved requests.
     ShowFolder
     Url(str)
@@ -400,6 +406,8 @@ pub struct App {
     before: transfuse.Code = transfuse.Code { lang: "js" }
     after: transfuse.Code = transfuse.Code { lang: "js" }
     may_run: Option<bool> = .None
+    /// Whether they are off because one of them changed outside the app.
+    new_script: bool = false
     script_dirs: Vec<str> = []
     /// A request whose scripts have to run before it can go. `exchange` takes it from here.
     due: Option<(str, transfuse.Request)> = .None
@@ -582,6 +590,7 @@ pub struct App {
     now_past: Option<transfuse.Sent> = .None
     today: i64 = 0
     show_folder: bool = false
+    git: Sync = Sync {}
     /// The folder in the user's home, which can name another one, and why that one can't be used.
     home: str = ""
     place_trouble: str = ""
@@ -604,6 +613,7 @@ pub struct App {
 pub fn App.start(folder: str) -> App needs { std.sys.Fs } {
     let s = App { folder: folder.clone(), home: folder.clone() }
     transfuse.forget_gone(folder)
+    transfuse.mark_old_scripts(folder)
     match try transfuse.load(folder) {
         .Ok(list) => s.saved = move list
         .Err(_) => s.trouble = "Could not read $folder"
@@ -828,7 +838,7 @@ priv fn App.save_soon(mut s: App, mut cmds: ui.Cmds<Msg>) {
 
 /// Writes the open request and the variables. A new request gets its file here, once it has an address.
 /// Says whether everything is safe. If the user saves by hand, changes to a saved request are only kept beside it.
-priv fn App.store(mut s: App) -> bool needs { std.sys.Fs } { s.write(s.choices.by_hand && s.open is .Some(_)) }
+fn App.store(mut s: App) -> bool needs { std.sys.Fs } { s.write(s.choices.by_hand && s.open is .Some(_)) }
 
 /// Whether the open request has changes that aren't saved.
 pub fn App.unsaved(s: App) -> bool { s.open is .Some(_) && s.drafts.contains(s.open_name()) }
@@ -1010,16 +1020,27 @@ priv fn App.store_last(mut s: App) needs { std.sys.Fs } {
     if s.clash { let _ = try transfuse.save(s.folder, s.free("${s.open_name()} copy", .None), s.request()) }
 }
 
-/// Whoever types the first script of a collection wants it to run. One that came from elsewhere stays off.
+/// Whoever types the first script of a collection wants it to run, and so are the later ones that they type. One that came from elsewhere stays off.
 priv fn App.trust_own(mut s: App, old: str, name: str, r: transfuse.Request) needs { std.sys.Fs } {
     let root = transfuse.root_of(name)
-    if (r.before.trim().is_empty() && r.after.trim().is_empty()) || transfuse.may_run(s.folder, root) is .Some(_) { return }
+    if r.before.trim().is_empty() && r.after.trim().is_empty() { return }
     let was = if s.open is .Some(i) { s.saved[i].request.clone() } else { transfuse.Request {} }
+    if transfuse.may_run(s.folder, root) is .Some(on) {
+        if !on { return }
+        // What was off before someone typed in it is still off.
+        let own: Vec<str> = []
+        for (now, then) in [(r.before.clone(), was.before.clone()), (r.after.clone(), was.after.clone())] { if now != then && (then.trim().is_empty() || transfuse.is_read(s.folder, then)) { own.push(now.clone()) } }
+        transfuse.note_own(s.folder, own)
+        return
+    }
     let came = !was.before.trim().is_empty() || !was.after.trim().is_empty()
-    if came && transfuse.may_run(s.folder, transfuse.root_of(old)) != .Some(true) { return }
+    if came && !transfuse.may_run_these(s.folder, old, was) { return }
     let others: Vec<transfuse.Saved> = []
     for x in s.saved { if x.name != old { others.push(x.clone()) } }
-    if !transfuse.root_has_scripts(s.folder, others, root) && transfuse.script_folders(s.folder, name).is_empty() { let _ = transfuse.let_run(s.folder, root, .Some(true)) }
+    if !transfuse.root_has_scripts(s.folder, others, root) && transfuse.script_folders(s.folder, name).is_empty() {
+        let _ = transfuse.let_run(s.folder, root, .Some(true))
+        transfuse.note_own(s.folder, [r.before.clone(), r.after.clone()])
+    }
 }
 
 /// Opens the folders around a request, so the list shows it.
@@ -1096,11 +1117,14 @@ priv fn App.keep_private(mut s: App) needs { std.sys.Fs } {
 }
 
 /// Keeps the Variables tab on a file that belongs to what is open.
-priv fn App.show_vars(mut s: App) needs { std.sys.Fs } {
+fn App.show_vars(mut s: App) needs { std.sys.Fs } {
     s.sources = .None
     s.around = transfuse.sign_around(s.folder, transfuse.join_name(transfuse.clean_folder(transfuse.split_name(s.name).0), "x"))
     let name = transfuse.join_name(transfuse.clean_folder(transfuse.split_name(s.name).0), "x")
     s.may_run = transfuse.may_run(s.folder, transfuse.root_of(name))
+    // A script that changed outside the app is off, whatever the user said about the ones before.
+    s.new_script = s.may_run == .Some(true) && !transfuse.may_run_these(s.folder, name, s.request())
+    if s.new_script { s.may_run = .None }
     s.script_dirs = transfuse.script_folders(s.folder, name)
     s.find_private()
     let all = s.scopes()
@@ -1320,7 +1344,7 @@ pub fn App.picked(mut s: App, path: str) needs { std.sys.Fs } {
 }
 
 /// Saves what is open before something else takes its place. Says whether that worked.
-priv fn App.leave(mut s: App) -> bool needs { std.sys.Fs } {
+fn App.leave(mut s: App) -> bool needs { std.sys.Fs } {
     if !s.store() {
         if s.clash || s.clash_vars { s.trouble = "Choose which version to keep first" }
         return false
@@ -1389,6 +1413,7 @@ priv fn without(shelf: Vec<Shelved>, name: str) -> Vec<Shelved> {
 /// Opens or closes the settings.
 fn App.flip_settings(mut s: App) needs { std.sys.Fs } {
     s.sharing = .None
+    if s.git.page != .Busy { s.git.page = .None }
     s.settings = !s.settings
     s.about = .None
     s.jar = if s.settings { transfuse.cookie_list(s.folder) } else { [] }
@@ -1410,7 +1435,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
     let catching = s.catching
     if !(msg is .Autosave || msg is .Near(_)) { s.catching = .None; s.refused = "" }
     // These show something behind the settings.
-    if msg is .New || msg is .NewIn(_) || msg is .Open(_) || msg is .Again(_) || msg is .Send || msg is .Run(_) || msg is .Runner || msg is .Import { s.settings = false; s.sharing = .None; s.about = .None }
+    if msg is .New || msg is .NewIn(_) || msg is .Open(_) || msg is .Again(_) || msg is .Send || msg is .Run(_) || msg is .Runner || msg is .Import { s.settings = false; s.sharing = .None; s.about = .None; if s.git.page != .Busy { s.git.page = .None } }
     match move msg {
         .Start => cmds.focus(url_id())
         .Updates(on) => {
@@ -1548,6 +1573,8 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             }
             s.store_certs()
         }
+        .Git(m) => s.on_git(move m)
+        .GitField => { s.git.field = false; cmds.focus(address_id()) }
         .ShowFolder => s.show_folder = true
         .Again(i) => {
             if i >= s.past.len() { return }
@@ -1647,7 +1674,9 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .LetScripts(on) => {
             let root = transfuse.root_of(transfuse.join_name(transfuse.clean_folder(transfuse.split_name(s.name).0), "x"))
             if !transfuse.let_run(s.folder, root, .Some(on)) { s.trouble = "Could not save to ${s.folder}"; return }
+            if on { transfuse.note_own(s.folder, [s.before.text.clone(), s.after.text.clone()]) }
             s.may_run = .Some(on)
+            s.new_script = false
         }
         .Tidy => {
             let .Some(text) = transfuse.tidy(s.body.text, s.choices.indent) else { s.trouble = "The body isn't valid JSON"; return }
@@ -1944,7 +1973,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             if s.carry.waits(s.folder, name, r) { s.due = .Some((name, move r)); s.acting = false; s.sending = true } else { s.ready(name, r) }
         }
         // Escape is easy to press, so it leaves an open WebSocket alone.
-        .Cancel => if s.about is .Some(_) { s.about = .None } else if s.settings { s.settings = false } else if s.sharing is .Some(_) { s.sharing = .None } else if listed is .None && !(s.talk.line is .Open) {
+        .Cancel => if s.git.up() { s.on_git(if s.git.page == .Busy { .Stop } else { .Shut }) } else if s.about is .Some(_) { s.about = .None } else if s.settings { s.settings = false } else if s.sharing is .Some(_) { s.sharing = .None } else if listed is .None && !(s.talk.line is .Open) {
             // What came of a stream stays, and so does a reply whose scripts still run.
             if s.late is .Some(_) && !s.run.on { s.acted(transfuse.Played { got: .Err("You stopped the script.") }) }
             else if s.sending && s.live is .Some(_) { s.cut = true } else { s.stop() }
@@ -1952,7 +1981,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         // A gRPC call has two ends: this side says that nothing more comes, and then the server does.
         .HangUp => if s.talk.line is .Open { s.talk.line = .Closing } else if s.talk.line is .Closing && s.talk.rpc { s.stop(); s.hung = true }
         .LookIn => {
-            if s.settings || s.sharing is .Some(_) || s.about is .Some(_) { return }
+            if s.settings || s.git.up() || s.sharing is .Some(_) || s.about is .Some(_) { return }
             let (ask, answer) = (s.text_of(.Body), s.text_of(.Reply))
             // The one that is typed in. Otherwise the reply, if there is one.
             let reading = answer is .Some(w) && s.code(w).focused
@@ -1974,7 +2003,7 @@ pub fn App.update(mut s: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
             if s.finder.value != before { s.jump(false, true) }
         }
         .Jump { back } => s.jump(back, false)
-        .Leave => if hinted is .Some(_) { return } else if listed is .None && !s.settings && s.sharing is .None && s.about is .None && s.seeking is .Some(side) && s.text_of(side) is .Some(_) { s.seeking = .None } else { s.menu = listed; s.update(.Cancel, mut cmds) }
+        .Leave => if hinted is .Some(_) { return } else if listed is .None && !s.settings && !s.git.up() && s.sharing is .None && s.about is .None && s.seeking is .Some(side) && s.text_of(side) is .Some(_) { s.seeking = .None } else { s.menu = listed; s.update(.Cancel, mut cmds) }
         .ClearConsole => s.console = transfuse.Code { editable: false, follow: true }
         .MakeCheck => if s.picked_json is .Some(j) { s.draft_check = j.suggestions().get_cloned(0) }
         .EditCheck(t) => s.draft_check = .Some(move t)
@@ -2115,7 +2144,7 @@ pub fn App.take_curl(mut s: App, clip: str) needs { std.sys.Fs } {
     s.reply = transfuse.Code.of(report, "", false)
 }
 
-priv fn App.open_saved(mut s: App, k: u64) needs { std.sys.Fs } {
+fn App.open_saved(mut s: App, k: u64) needs { std.sys.Fs } {
     let (r, clash) = s.with_draft(k)
     s.name = s.saved[k].name.clone()
     s.open = .Some(k)
@@ -2251,9 +2280,7 @@ priv fn App.rename_folder(mut s: App) needs { std.sys.Fs } {
     s.reorder("${x.dir}/", "$to/")
     // The collection is still the same one.
     if !x.dir.contains("/") && !to.contains("/") {
-        let may = transfuse.may_run(s.folder, x.dir)
-        let _ = transfuse.let_run(s.folder, x.dir, .None)
-        let _ = transfuse.let_run(s.folder, to, may)
+        transfuse.rename_run(s.folder, x.dir, to)
     }
     s.about = .None
     s.run = Run {}
@@ -3155,6 +3182,7 @@ fn choose(mut s: App, mut picker: Option<transfuse.Picker>) -> bool needs { tran
     // Where to save something has a name to start from.
     let (title, name) = match want {
         .Folder => ("Choose a folder for your requests", "")
+        .Clone => ("Choose where the new folder goes", "")
         .Backup => ("Save a backup", transfuse.backup_name("Transfuse backup", s.now))
         .Reply(_) => ("Save the reply", transfuse.reply_name(sent, transfuse.Reply { head: s.reply_head.text.clone() }.header("content-type")))
         .Report => ("Save the results, as .xml or .json", "${transfuse.file_name(s.run.dir)}.xml")
@@ -3163,12 +3191,12 @@ fn choose(mut s: App, mut picker: Option<transfuse.Picker>) -> bool needs { tran
         _ => ("Choose a file", "")
     }
     if transfuse.MAC {
-        let kind: i32 = if want is .Folder { 2 } else if !name.is_empty() { 3 } else if want is .Import { 0 } else { 1 }
+        let kind: i32 = if want is .Folder || want is .Clone { 2 } else if !name.is_empty() { 3 } else if want is .Import { 0 } else { 1 }
         s.picking = MacWindow.pick(kind, std.bytes.of_str(title), std.bytes.of_str(name))
         if !s.picking { s.trouble = "Could not open a file dialog" }
         return !s.picking
     }
-    match if want is .Folder { try transfuse.Picker.folder() } else if !name.is_empty() { try transfuse.Picker.save(title, name) } else { try transfuse.Picker.open(!(want is .Import)) } {
+    match if want is .Folder || want is .Clone { try transfuse.Picker.folder() } else if !name.is_empty() { try transfuse.Picker.save(title, name) } else { try transfuse.Picker.open(!(want is .Import)) } {
         .Ok(p) => {
             if std.mem.replace(mut picker, .Some(move p)) is .Some(old) { transfuse.Picker.drop(move old) }
             false
@@ -3182,7 +3210,7 @@ fn choose(mut s: App, mut picker: Option<transfuse.Picker>) -> bool needs { tran
 
 /// Uses the path from the file dialog.
 priv fn App.chose(mut s: App, path: str) needs { transfuse.Keys, std.sys.Fs } {
-    if s.wants == .Some(.Import) { s.import_file(path) } else if s.wants is .Some(.Reply(n)) { s.save_reply(n, path) } else if s.wants == .Some(.Backup) { s.save_backup(path) } else if s.wants == .Some(.Report) { s.save_report(path) } else if s.wants == .Some(.Share) { s.save_share(path) } else if s.wants == .Some(.Restore) { s.look_back(path) } else if s.wants == .Some(.Folder) { s.move_to(transfuse.folder_picked(path)) } else { s.picked(path) }
+    if s.wants == .Some(.Import) { s.import_file(path) } else if s.wants is .Some(.Reply(n)) { s.save_reply(n, path) } else if s.wants == .Some(.Backup) { s.save_backup(path) } else if s.wants == .Some(.Report) { s.save_report(path) } else if s.wants == .Some(.Share) { s.save_share(path) } else if s.wants == .Some(.Restore) { s.look_back(path) } else if s.wants == .Some(.Folder) { s.move_to(transfuse.folder_picked(path)) } else if s.wants == .Some(.Clone) { s.git_place(transfuse.folder_picked(path)) } else { s.picked(path) }
 }
 
 /// Gets the next request of a run ready to go. One that can't be sent only counts as failed.
@@ -3614,7 +3642,7 @@ fn select_text(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut mouse: Fi
 /// Where the field with the name of the request is, or an empty place if it isn't there or something covers it.
 fn name_rect(s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> ui.Rect {
     let at = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    if s.settings || s.sharing is .Some(_) || s.about is .Some(_) { return at }
+    if s.settings || s.git.up() || s.sharing is .Some(_) || s.about is .Some(_) { return at }
     let .Some(i) = r.find_slot(ui.app.MAIN) else { return at }
     let slot = r.take_slot(i)
     if move slot is .Some(win) {
@@ -3645,6 +3673,10 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, MacWindow, transfuse.Keys } {
         if std.sys.Env.arg(0) == .Some("mcp") {
             let ended: Option<()> = try transfuse.serve(transfuse.folder_for(home_folder()), own_path())
+            return if ended is .Some(_) { 0 } else { 1 }
+        }
+        if std.sys.Env.arg(0) == .Some("git-step") {
+            let ended: Option<()> = try transfuse.serve_git()
             return if ended is .Some(_) { 0 } else { 1 }
         }
         let words = std.os.args()
@@ -3692,6 +3724,8 @@ pub fn main() -> u8 {
         defer if move placing is .Some(p) { let _ = transfuse.Picker.finish(move p) }
         let picker: Option<transfuse.Picker> = .None
         defer if move picker is .Some(p) { transfuse.Picker.drop(move p) }
+        let errand: Option<transfuse.Errand> = .None
+        defer if move errand is .Some(e) { transfuse.Errand.drop(move e) }
         let theme: Option<transfuse.Picker> = .None
         defer if move theme is .Some(p) { transfuse.Picker.drop(move p) }
         let away = false
@@ -3708,7 +3742,7 @@ pub fn main() -> u8 {
         while running {
             let host = r.window_handle(ui.app.MAIN)
             s.today = transfuse.local_s() / 86_400
-            let wait = if s.live is .Some(e) && transfuse.now_ms() > e.last_ms + 1000 { 30 } else if wire is .Some(_) || acts is .Some(_) || s.due is .Some(_) || s.late is .Some(_) || s.run.on { LOOK_MS } else if socket is .Some(_) || rpc is .Some(_) { talk_wait(s) } else if sign is .Some(_) { 20 } else if picker is .Some(_) || s.picking || asked is .Some(_) || update is .Some(_) || placing is .Some(_) || theme is .Some(_) || s.window_ms is .Some(_) { 50 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+            let wait = if s.live is .Some(e) && transfuse.now_ms() > e.last_ms + 1000 { 30 } else if wire is .Some(_) || acts is .Some(_) || s.due is .Some(_) || s.late is .Some(_) || s.run.on { LOOK_MS } else if socket is .Some(_) || rpc is .Some(_) { talk_wait(s) } else if sign is .Some(_) { 20 } else if picker is .Some(_) || s.picking || asked is .Some(_) || update is .Some(_) || placing is .Some(_) || theme is .Some(_) || s.window_ms is .Some(_) || errand is .Some(_) || s.git.look_ms is .Some(_) { 50 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
             // Nothing wakes the window when someone calls the mock server.
             r.set_idle_wait_ms(if mock is .Some(_) { std.num.min(wait, if transfuse.now_ms() < s.mock.last_ms + 1000 { LOOK_MS } else { 15 }) } else { wait })
             running = r.next(
@@ -3717,11 +3751,15 @@ pub fn main() -> u8 {
                     sh.window_with(ui.app.MAIN, "Transfuse", window_spec(s, open_w, open_h))
                     sh.on_quit(.Quit)
                     sh.at("start", 0, .Start)
+                    if s.git.field { sh.at("address", 0, .GitField) }
                 },
                 { _w, s, mut v => draw(s, mut v) },
                 { mut s, move msg, mut cmds =>
                     s.now = transfuse.local_s()
+                    // The mouse moves all the time, and a save comes later than the key.
+                    let calm = msg is .Near(_) || (msg is .Autosave && !s.dirty && !s.vars_dirty)
                     s.update(move msg, mut cmds)
+                    if !calm { s.git_touched(transfuse.now_ms()) }
                     let _ = s.fit()
                     if s.copied is .Some(text) {
                         let text = if s.remake { transfuse.with_made(text) } else { text.clone() }
@@ -3769,8 +3807,9 @@ pub fn main() -> u8 {
             }
             let info = r.window(ui.app.MAIN) ?? ui.WindowInfo {}
             if see_system(mut s, info.focused, mut front, mut theme) { r.invalidate(ui.app.MAIN) }
-            if !info.focused { away = true } else if away { away = false; s.look_again(); r.invalidate(ui.app.MAIN) }
+            if !info.focused { away = true } else if away { away = false; s.look_again(); s.git_back(transfuse.now_ms()); r.invalidate(ui.app.MAIN) }
             if s.show_folder { s.show_folder = false; let _ = transfuse.open_page(s.folder) }
+            if sync(mut s, mut errand) { r.invalidate(ui.app.MAIN) }
             if choose(mut s, mut picker) { r.invalidate(ui.app.MAIN) }
             // A file dialog has its own say about what comes next. Only Windows and Linux use `picker`.
             let busy = s.picking || picker is .Some(_)

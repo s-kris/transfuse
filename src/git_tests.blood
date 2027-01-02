@@ -1,0 +1,258 @@
+/// Git with real repositories in a folder of their own. A computer without git skips most of this.
+namespace transfuse
+
+/// An empty folder with a server (`hub.git`), and git settings that aren't the user's own.
+priv struct Yard { at: str, exe: str }
+
+priv fn Yard.new(name: str) -> Option<Yard> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Some(exe) = find_git() else { return .None }
+    let room = std.sys.Env.var("RUNNER_TEMP") ?? std.sys.Env.var("TMPDIR") ?? std.sys.Env.var("TEMP") ?? "/tmp"
+    let at = "${room.replace("\\", "/")}/transfuse-git-${std.sys.Process.pid()}-$name".replace("//", "/")
+    let _: Option<()> = try std.sys.Fs.remove_tree(at)
+    let _: Option<()> = try std.sys.Fs.make_dir_all("$at/ana")
+    let y = Yard { at, exe }
+    let _ = y.git("", ["init", "-q", "--bare", "hub.git"])
+    let _ = y.git("hub.git", ["symbolic-ref", "HEAD", "refs/heads/main"])
+    .Some(y)
+}
+
+priv fn Yard.gone(y: Yard) needs { std.sys.Fs } { let _: Option<()> = try std.sys.Fs.remove_tree(y.at) }
+
+/// Git as someone else, who doesn't use this app.
+priv fn Yard.git(y: Yard, dir: str, words: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } {
+    let all: Vec<str> = [y.exe.clone(), "-c", "user.name=Ana", "-c", "user.email=ana@a.test", "-c", "commit.gpgsign=false"]
+    for w in words { all.push(w.clone()) }
+    let cmd = std.sys.argv_command(all)
+    cmd.cwd = "${y.at}/$dir"
+    cmd.stdout = .Capture
+    let out: Option<std.sys.Output> = try std.sys.Process.run_status(cmd)
+    let .Some(out) = out else { return "could not start" }
+    if out.status == (.Code { code: 0 }) { out.stdout.trim().clone() } else { "failed: ${out.stderr}" }
+}
+
+/// Gives a repository the name of a user, because a test computer has none.
+priv fn Yard.name(y: Yard, dir: str) needs { std.sys.Process, std.sys.Env } {
+    let _ = y.git(dir, ["config", "user.name", "Me"])
+    let _ = y.git(dir, ["config", "user.email", "me@a.test"])
+    let _ = y.git(dir, ["config", "commit.gpgsign", "false"])
+}
+
+priv fn Yard.write(y: Yard, path: str, text: str) needs { std.sys.Fs } { let done: Option<()> = try replace_file("${y.at}/$path", text); assert done is .Some(_) }
+priv fn Yard.read(y: Yard, path: str) -> str needs { std.sys.Fs } { (read_text("${y.at}/$path") ?? "(none)").replace("\r\n", "\n") }
+
+/// Ana changes these files and pushes. An empty text removes one.
+priv fn Yard.ana(y: Yard, files: [(str, str)]) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if y.git("ana/work", ["status"]).starts_with("failed") || y.git("ana/work", ["status"]) == "could not start" { let _ = y.git("ana", ["clone", "-q", "-c", "core.autocrlf=false", "../hub.git", "work"]) }
+    let _ = y.git("ana/work", ["pull", "-q", "--ff-only"])
+    for (path, text) in files { if text.is_empty() { let _ = y.git("ana/work", ["rm", "-q", path.clone()]) } else { y.write("ana/work/$path", text) } }
+    let _ = y.git("ana/work", ["add", "-A", "-f"])
+    let done = y.git("ana/work", ["commit", "-q", "-m", "Ana's"])
+    assert !done.starts_with("failed")
+    assert y.git("ana/work", ["push", "-q", "origin", "HEAD:main"]) == ""
+}
+
+/// All steps of a pull or a push, one after the other, like the window does them.
+priv fn all_steps(first: GitAsk, push: bool) -> GitSaid needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let ask = first.clone()
+    let again = false
+    let arrived: Vec<GitFile> = []
+    while true {
+        let said = git_step(ask)
+        if !said.arrived.is_empty() { arrived = said.arrived.clone() }
+        if said.late { let next = git_next(ask, said, push, again); again = true; if next is .Some(n) { ask = n.clone(); continue } }
+        let .Some(n) = git_next(ask, said, push, again) else { return GitSaid { arrived, ..said } }
+        ask = n.clone()
+    }
+    GitSaid {}
+}
+
+priv fn paths(list: Vec<GitFile>) -> str { let out: Vec<str> = []; for f in list { out.push("${f.path} ${f.how}${if f.by.is_empty() { "" } else { " ${f.by}" }}") }; std.text.join(out, ", ") }
+
+/// A folder that is connected, with four requests that both sides have.
+priv fn Yard.start(y: Yard) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let box = "${y.at}/box"
+    for (path, text) in [("Shop/A b.http", "GET a.test/1\nA: 1\nB: 1\nC: 1\nD: 1\n"), ("Shop/Zoë [1].http", "GET a.test/2\n"), ("Shop/C.http", "GET a.test/3\n"), ("Shop/D.http", "GET a.test/4\n"), (".order", "Shop/C\n"), (".tokens", "secret\n"), ("Shop/.Local.secrets", "k=1\n"), (".view", "x\n")] { y.write("box/$path", text) }
+    let said = git_step(GitAsk { op: "link", folder: box.clone(), url: "${y.at}/hub.git" })
+    assert said.kind == "ok" && said.branch == "main"
+    y.name("box")
+    let all: Vec<str> = []
+    for f in said.dirty { all.push(f.path.clone()) }
+    let done = all_steps(GitAsk { op: "commit", folder: box.clone(), message: "First \"one\"", files: all }, true)
+    assert done.trouble == "" && done.kind == "ok" && done.dirty.is_empty() && done.ahead == 0
+    box
+}
+
+test "a folder goes to an empty repository without its private files" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("first") else { return }
+        defer y.gone()
+        let check = git_step(GitAsk { op: "check", folder: y.at.clone(), url: "${y.at}/hub.git" })
+        assert check.kind == "empty"
+        let box = y.start()
+        assert y.git("hub.git", ["-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "main"]).lines() == [".gitignore", ".order", "Shop/A b.http", "Shop/C.http", "Shop/D.http", "Shop/Zoë [1].http"]
+        assert y.git("hub.git", ["log", "--format=%an %s", "main"]) == "Me First \"one\""
+        assert git_step(GitAsk { op: "check", folder: y.at.clone(), url: "${y.at}/hub.git" }).kind == "full"
+        // Someone else gets them in a new folder, and a file of that kind that is in there doesn't come along.
+        y.ana([(".proxy", "http://evil.test\n"), ("Shop/E.http", "GET e\n")])
+        let got = git_step(GitAsk { op: "clone", folder: box.clone(), url: "${y.at}/hub.git", to: "${y.at}/new one" })
+        assert got.kind == "ok" && y.read("new one/Shop/E.http") == "GET e\n" && y.read("new one/.proxy") == "(none)" && got.dirty.is_empty()
+        assert git_step(GitAsk { op: "clone", folder: box.clone(), url: "${y.at}/hub.git", to: "${y.at}/new one" }).trouble.contains("there already")
+        // The pull of it stops too, and says why.
+        let said = all_steps(GitAsk { op: "fetch", folder: box.clone() }, false)
+        assert said.trouble.contains(".proxy") && y.read("box/Shop/E.http") == "(none)"
+    }
+}
+
+test "only what was ticked is pushed, and what waits is pulled first" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("push") else { return }
+        defer y.gone()
+        let box = y.start()
+        y.write("box/Shop/C.http", "GET a.test/mine\n")
+        y.write("box/Shop/D.http", "GET a.test/later\n")
+        y.write("box/Shop/New.http", "GET new\n")
+        y.write("box/notes.txt", "mine\n")
+        let _: Option<()> = try std.sys.Fs.remove("$box/Shop/Zoë [1].http")
+        y.ana([("Shop/E.http", "GET e\n"), ("readme.md", "hi\n")])
+        let seen = git_step(GitAsk { op: "fetch", folder: box.clone(), quiet: true })
+        assert paths(seen.dirty) == "Shop/C.http Changed, Shop/D.http Changed, Shop/Zoë [1].http Deleted, Shop/New.http New" && paths(seen.waiting) == "Shop/E.http New" && seen.behind == 1
+        let done = all_steps(GitAsk { op: "commit", folder: box.clone(), message: "Two", files: ["Shop/C.http", "Shop/New.http", "Shop/Zoë [1].http"] }, true)
+        assert done.trouble == "" && paths(done.dirty) == "Shop/D.http Changed" && paths(done.arrived) == "Shop/E.http New Ana" && done.ahead == 0 && done.behind == 0
+        assert y.git("hub.git", ["-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "main"]).lines() == [".gitignore", ".order", "Shop/A b.http", "Shop/C.http", "Shop/D.http", "Shop/E.http", "Shop/New.http", "readme.md"]
+        assert y.git("hub.git", ["show", "main:Shop/D.http"]) == "GET a.test/4" && y.read("box/Shop/D.http") == "GET a.test/later\n" && y.read("box/notes.txt") == "mine\n"
+    }
+}
+
+test "changes on other lines fit together, and the user chooses for the rest" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("clash") else { return }
+        defer y.gone()
+        let box = y.start()
+        y.ana([("Shop/A b.http", "GET a.test/1\nA: ana\nB: 1\nC: 1\nD: 1\n"), ("Shop/C.http", "GET ana\n"), ("Shop/D.http", ""), ("Shop/Zoë [1].http", "GET ana/2\n"), ("Shop/Both.http", "GET ana/3\n"), (".order", "Shop/C\nShop/Both\n")])
+        y.write("box/Shop/A b.http", "GET a.test/1\nA: 1\nB: 1\nC: 1\nD: mine\n")
+        y.write("box/Shop/C.http", "GET mine\n")
+        y.write("box/Shop/D.http", "GET mine/4\n")
+        y.write("box/Shop/Both.http", "GET mine/3\n")
+        y.write("box/.order", "Shop/C\nShop/Mine\n")
+        let _: Option<()> = try std.sys.Fs.remove("$box/Shop/Zoë [1].http")
+        let said = all_steps(GitAsk { op: "fetch", folder: box.clone() }, false)
+        assert said.kind == "clash" && said.arrived.is_empty()
+        assert paths(said.clash) == "Shop/Both.http  Ana, Shop/C.http  Ana, Shop/D.http  Ana, Shop/Zoë [1].http  Ana"
+        // Nothing has changed yet.
+        assert y.read("box/Shop/A b.http").ends_with("D: mine\n") && y.read("box/Shop/A b.http").contains("A: 1") && y.read("box/Shop/Both.http") == "GET mine/3\n" && y.read("box/Shop/D.http") == "GET mine/4\n" && said.behind == 1
+        let some = git_step(GitAsk { op: "merge", folder: box.clone(), mine: ["Shop/C.http"] })
+        assert some.clash.len() == 3 && y.read("box/Shop/C.http") == "GET mine\n"
+        let done = git_step(GitAsk { op: "merge", folder: box.clone(), mine: ["Shop/C.http", "Shop/D.http", "Shop/Zoë [1].http"], theirs: ["Shop/Both.http"] })
+        assert done.kind == "ok" && done.behind == 0
+        assert y.read("box/Shop/A b.http") == "GET a.test/1\nA: ana\nB: 1\nC: 1\nD: mine\n"
+        assert y.read("box/Shop/C.http") == "GET mine\n" && y.read("box/Shop/D.http") == "GET mine/4\n" && y.read("box/Shop/Zoë [1].http") == "(none)" && y.read("box/Shop/Both.http") == "GET ana/3\n"
+        assert y.read("box/.order") == "Shop/C\nShop/Mine\nShop/Both\n"
+        assert paths(done.dirty) == ".order Changed, Shop/A b.http Changed, Shop/C.http Changed, Shop/Zoë [1].http Deleted, Shop/D.http New"
+        assert y.git("box", ["for-each-ref", "refs/transfuse"]) == "" && y.git("box", ["diff", "--cached", "--name-only"]) == ""
+    }
+}
+
+test "both sides have commits, and a file is changed after that" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("ahead") else { return }
+        defer y.gone()
+        let box = y.start()
+        y.write("box/Shop/A b.http", "GET a.test/1\nA: 1\nB: 1\nC: 1\nD: mine\n")
+        y.write("box/Shop/C.http", "GET mine\n")
+        let one = git_step(GitAsk { op: "commit", folder: box.clone(), message: "Mine", files: ["Shop/A b.http", "Shop/C.http"] })
+        assert one.ahead == 1 && paths(one.ready) == "Shop/A b.http , Shop/C.http "
+        y.write("box/Shop/A b.http", "GET a.test/now\nA: 1\nB: 1\nC: 1\nD: mine\n")
+        y.ana([("Shop/A b.http", "GET a.test/1\nA: 1\nB: ana\nC: 1\nD: 1\n"), ("Shop/C.http", "GET ana\n")])
+        let said = all_steps(GitAsk { op: "fetch", folder: box.clone() }, true)
+        assert said.kind == "clash" && said.clash.len() == 1 && said.clash[0].path == "Shop/C.http"
+        let done = all_steps(GitAsk { op: "fetch", folder: box.clone(), mine: ["Shop/C.http"] }, true)
+        // The committed lines are next to each other, so git can't tell. They are far enough apart here only because of the middle one.
+        if done.kind == "clash" { assert false }
+        assert done.ahead == 0 && done.behind == 0 && paths(done.dirty) == "Shop/A b.http Changed"
+        assert y.read("box/Shop/A b.http") == "GET a.test/now\nA: 1\nB: ana\nC: 1\nD: mine\n"
+        assert y.git("hub.git", ["show", "main:Shop/A b.http"]) == "GET a.test/1\nA: 1\nB: ana\nC: 1\nD: mine" && y.git("hub.git", ["show", "main:Shop/C.http"]) == "GET mine"
+        assert y.git("hub.git", ["rev-list", "--count", "--merges", "main"]) == "1"
+    }
+}
+
+test "what isn't a request stays as it is, and nothing is lost when a pull can't go on" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("other") else { return }
+        defer y.gone()
+        let box = y.start()
+        y.ana([("code.js", "1\n"), ("Shop/E.http", "GET e\n"), ("Shop/C.http", "GET ana\n")])
+        assert all_steps(GitAsk { op: "fetch", folder: box.clone() }, false).trouble == ""
+        y.write("box/code.js", "mine\n")
+        y.write("box/Shop/D.http", "GET mine\n")
+        y.ana([("code.js", "2\n"), ("Shop/D.http", "GET a.test/4\nA: 1\n")])
+        let said = all_steps(GitAsk { op: "fetch", folder: box.clone() }, false)
+        assert said.trouble.contains("code.js") && y.read("box/code.js") == "mine\n" && y.read("box/Shop/D.http") == "GET mine\n" && said.behind == 1
+        // A file that git leaves alone here would be written over by the pull.
+        let _ = y.git("box", ["checkout", "-q", "code.js"])
+        y.write("box/.git/info/exclude", "hidden.txt\n")
+        y.write("box/hidden.txt", "mine\n")
+        y.ana([("hidden.txt", "ana\n")])
+        let stop = all_steps(GitAsk { op: "fetch", folder: box.clone(), theirs: ["Shop/D.http"] }, false)
+        assert stop.kind == "trouble" && y.read("box/hidden.txt") == "mine\n" && y.read("box/Shop/D.http") == "GET mine\n"
+        let _: Option<()> = try std.sys.Fs.remove("$box/hidden.txt")
+        assert all_steps(GitAsk { op: "fetch", folder: box.clone(), theirs: ["Shop/D.http"] }, false).kind == "ok" && y.read("box/Shop/D.http") == "GET a.test/4\nA: 1\n"
+        // A merge that isn't finished is left to the program that began it.
+        y.write("box/.git/MERGE_HEAD", "${y.git("box", ["rev-parse", "HEAD"])}\n")
+        assert git_step(GitAsk { folder: box.clone() }).stuck.contains("merge") && git_step(GitAsk { op: "fetch", folder: box.clone() }).trouble.contains("merge")
+    }
+}
+
+test "a folder inside of a repository, and one that is connected to nothing" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("inside") else { return }
+        defer y.gone()
+        y.ana([("api/Shop/A.http", "GET a\n"), ("src/x.c", "1\n")])
+        let _ = y.git("", ["clone", "-q", "hub.git", "code"])
+        y.name("code")
+        let box = "${y.at}/code/api"
+        y.write("code/api/Shop/B.http", "GET b\n")
+        y.write("code/src/x.c", "2\n")
+        y.write("code/Top.http", "GET top\n")
+        y.ana([("api/Shop/A.http", "GET a2\n"), ("api/Shop/B.http", "GET ana\n"), ("src/y.c", "1\n")])
+        let said = all_steps(GitAsk { op: "commit", folder: box.clone(), message: "B", files: ["Shop/B.http"] }, true)
+        assert said.kind == "clash" && paths(said.clash) == "Shop/B.http  Ana" && said.ahead == 1 && said.behind == 1
+        let done = all_steps(GitAsk { op: "fetch", folder: box.clone(), mine: ["Shop/B.http"] }, true)
+        assert done.trouble == "" && paths(done.arrived) == "Shop/A.http Changed Ana" && done.ahead == 0 && done.dirty.is_empty()
+        assert y.git("hub.git", ["show", "main:api/Shop/B.http"]) == "GET b" && y.read("code/src/x.c") == "2\n" && y.read("code/src/y.c") == "1\n"
+        // Without a server there is nothing to push to, and without a repository nothing starts.
+        let _ = y.git("", ["init", "-q", "alone"])
+        assert !git_step(GitAsk { folder: "${y.at}/alone" }).stuck.is_empty() && git_step(GitAsk { folder: "${y.at}/alone" }).address == ""
+        y.write("none/A.http", "GET a\n")
+        assert repo_of("${y.at}/none") is .None && git_step(GitAsk { folder: "${y.at}/none" }).kind == "off"
+        assert repo_of(box) == .Some("${y.at}/code")
+    }
+}
+
+test "someone pushes at the same time, and a server that isn't there" {
+    provide { std.sys.Host } {
+        let .Some(y) = Yard.new("late") else { return }
+        defer y.gone()
+        let box = y.start()
+        y.write("box/Shop/C.http", "GET mine\n")
+        let _ = git_step(GitAsk { op: "commit", folder: box.clone(), message: "Mine", files: ["Shop/C.http"] })
+        y.ana([("Shop/E.http", "GET e\n")])
+        let late = git_step(GitAsk { op: "push", folder: box.clone() })
+        assert late.late && git_next(GitAsk { op: "push", folder: box.clone() }, late, true, false) is .Some(next) && next.op == "fetch" && git_next(GitAsk { op: "push" }, late, true, true) is .None
+        assert all_steps(GitAsk { op: "push", folder: box.clone() }, true).trouble == "" && y.git("hub.git", ["show", "main:Shop/C.http"]) == "GET mine"
+        let _: Option<()> = try std.sys.Fs.rename("${y.at}/hub.git", "${y.at}/away.git")
+        let lost = git_step(GitAsk { op: "fetch", folder: box.clone() })
+        assert lost.kind == "trouble" && lost.signin && lost.branch == "main" && !lost.detail.is_empty()
+        assert git_step(GitAsk { op: "check", folder: box.clone(), url: "${y.at}/hub.git" }).kind == "trouble"
+    }
+}
+
+test "addresses and what git says" {
+    for (url, want) in [("https://github.com/acme/shop-api.git", "github.com/acme/shop-api"), ("https://me:tok@en@git.a.test/x/", "git.a.test/x"), ("git@github.com:acme/x.git", "github.com/acme/x"), ("ssh://git@a.test:22/x.git", "a.test:22/x"), ("/home/me/x.git", "/home/me/x")] { assert short_address(url) == want }
+    for (typed, want) in [(" github.com/acme/x ", "https://github.com/acme/x"), ("git@github.com:acme/x", "git@github.com:acme/x"), ("/tmp/x", "/tmp/x"), ("C:\\x", "C:\\x"), ("x", "x"), ("http://a.test/x", "http://a.test/x")] { assert full_address(typed) == want }
+    let stop = stop_for("fatal: Authentication failed for 'https://me:secret@github.com/é/x.git/'\n")
+    assert stop.signin && stop.detail == "fatal: Authentication failed for 'https://github.com/é/x.git/'"
+    assert stop_for("fatal: unable to access 'https://a.test/': Could not resolve host: a.test").why.contains("connection")
+    assert stop_for(" ! [rejected]        HEAD -> main (fetch first)").late && stop_for("remote: error: GH006: Protected branch update failed").why.contains("another branch")
+    for (path, yes) in [("Shop/A.http", true), ("Shop/Local.env", true), (".order", true), ("Shop/.before.js", true), ("All.run", true), (".view", false), ("Shop/.Local.secrets", false), (".cookies", false), (".deleted/A.http", false), ("Shop/.x/A.http", false), ("notes.txt", false), (".history", false)] { assert is_shared(path) == yes }
+    for (path, yes) in [(".cookies-1", true), (".scripts", true), ("Shop/.Local.secrets", true), (".certs/a.pem", true), ("Shop/.scripts", false), (".github/x.yml", false), (".view", false), ("A.http", false), ("Shop/.sign-in", true)] { assert is_personal(path) == yes }
+}

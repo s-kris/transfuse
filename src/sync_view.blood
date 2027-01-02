@@ -1,0 +1,278 @@
+/// Draws what `src/sync.blood` knows: the line about git in the list, its settings, and its pop-ups.
+namespace transfuse.app
+
+priv const GIT_W: f32 = 560.0
+
+/// The branch, and what there is to pull and to push. People without a repository never see this.
+priv fn git_line(s: App, mut v: ui.View<Msg>) {
+    let g = s.git.said
+    if g.kind == "off" { return }
+    let p = s.paint()
+    let quiet = v.style(ui.Style { color: .Some(rgb(p.quiet)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let look = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    v.row("git", ui.Box { h: .Fixed(26.0), gap: 6.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) }) { mut v =>
+        branch_icon(p, mut v)
+        if g.kind == "nogit" {
+            v.text_box("branch", "Git isn't installed", .Fill, .Fixed(17.0), quiet)
+            ui.kit.button(mut v, "fix", "Get git", look, p.kit, .Git(.Connect))
+            return
+        }
+        v.text_box("branch", if g.branch.is_empty() { "No branch" } else { g.branch }, .Fill, .Fixed(17.0), v.style(ui.Style { color: .Some(rgb(p.name)), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) }))
+        if s.git.loose() { ui.kit.button(mut v, "connect", "Connect", look, p.kit, .Git(.Connect)); return }
+        if !g.stuck.is_empty() { return }
+        let n = s.git.to_push()
+        if !g.waiting.is_empty() { ui.kit.button(mut v, "pull", "Pull ${g.waiting.len()}", look, p.kit, .Git(.Pull)) }
+        if n > 0 || g.ahead > 0 { ui.kit.button(mut v, "push", if n > 0 { "Push $n" } else { "Push" }, look, p.kit, .Git(.Push)) }
+        else if g.waiting.is_empty() { v.text_box("calm", "Up to date", .Hug, .Fixed(17.0), quiet) }
+    }
+    if !g.stuck.is_empty() && !s.git.loose() { v.text("stuck", g.stuck, quiet) }
+}
+
+/// Two dots on a line and one beside it. Windows and Linux have no such symbol.
+priv fn branch_icon(p: Paint, mut v: ui.View<Msg>) {
+    v.stack("icon", ui.Box { w: .Fixed(13.0), h: .Fixed(14.0) }) { mut v =>
+        v.decorative()
+        let ink = v.style(ui.Style { bg: .Some(rgb(p.quiet)) })
+        let ring = v.style(ui.Style { bg: .Some(rgb(p.panel)), border: .Some(rgb(p.quiet)), border_w: 1.3, radius: 2.5 })
+        for (i, x, y, w, h) in [(0u64, 2.9f32, 4.0f32, 1.3f32, 6.0f32), (1, 3.5, 8.0, 6.5, 1.3), (2, 9.2, 5.0, 1.3, 4.0)] { spot(mut v, i, x, y, w, h, ink) }
+        for (i, x, y) in [(3u64, 1.0f32, 0.0f32), (4, 1.0, 9.0), (5, 7.3, 1.0)] { spot(mut v, i, x, y, 5.0, 5.0, ring) }
+    }
+}
+
+priv fn spot(mut v: ui.View<Msg>, i: u64, x: f32, y: f32, w: f32, h: f32, look: ui.StyleId) {
+    v.row_ix(i, ui.Box { w: .Fixed(13.0), h: .Fixed(14.0), style: v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) }) { mut v => v.rect("dot", ui.Box { w: .Fixed(w), h: .Fixed(h), style: look }) }
+}
+
+/// What the settings say about git.
+priv fn git_about(s: App) -> str {
+    let g = s.git.said
+    if g.address.is_empty() { "Share these requests with your team, or get theirs. Works with GitHub, GitLab and others." } else { "${g.address}${if g.branch.is_empty() { "" } else { ", branch ${g.branch}" }}" }
+}
+
+/// The pop-up that is open.
+priv fn git_page(s: App, mut v: ui.View<Msg>) {
+    match s.git.page {
+        .None => {}
+        .Busy => busy_page(s, mut v)
+        .Push => push_page(s, mut v)
+        .Arrived => arrived_page(s, mut v)
+        .Clash => clash_page(s, mut v)
+        .Connect => connect_page(s, mut v)
+        .Failed => failed_page(s, mut v)
+        .NoGit => no_git_page(s, mut v)
+    }
+}
+
+/// A pop-up with a title, a cross, and room for the rest.
+priv fn git_pop(s: App, mut v: ui.View<Msg>, title: str, body: |mut ui.View<Msg>|) {
+    let p = s.paint()
+    let busy = s.git.page == .Busy
+    popup(s, mut v, "git", GIT_W, .Hug, if busy { .None } else { .Some(.Git(.Shut)) }) { mut v =>
+        pop_head(p, mut v, title) { mut v => if !busy { ui.kit.icon_button(mut v, "close", "Close", "xmark", .Sm, .Ghost, p.kit, .Git(.Shut)) } }
+        v.col("all", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 18.0, right: 24.0, bottom: 20.0 } }) }) { mut v => body(mut v) }
+    }
+}
+
+priv fn plain(p: Paint, mut v: ui.View<Msg>, color: u32) -> ui.StyleId { v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }) }
+
+/// The method or the kind of a file, and its name as the list shows it.
+priv fn file_words(s: App, path: str) -> (str, str) {
+    if path.ends_with(".http") {
+        let name = path[0..path.len() - 5].clone()
+        for x in s.saved { if x.name == name {
+            let r = x.request
+            let m = if transfuse.is_socket(r.url) { "WS" } else if transfuse.is_rpc(r.url) { "gRPC" } else { r.method.clone() }
+            return (if m.len() > 5 { m[0..3].clone() } else { m }, name)
+         } }
+        return ("", name)
+    }
+    let (dir, name) = transfuse.split_name(path)
+    let what = if name == ".order" { "Order of the list" } else if name == ".before.js" { "Script before sending" } else if name == ".after.js" { "Script after the reply" } else if name == ".openapi" { "OpenAPI file" } else if name == ".gitignore" { "What git leaves alone" } else { name }
+    (if path.ends_with(".env") { "VAR" } else if path.ends_with(".js") { "JS" } else { "" }, if dir.is_empty() { what } else { "$dir/$what" })
+}
+
+priv fn files_box(p: Paint, mut v: ui.View<Msg>, body: |mut ui.View<Msg>|) {
+    let look = v.style(ui.Style { border: .Some(rgb(p.edge)), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(12.0, 6.0) })
+    v.scroll("files", ui.Box { w: .Fill, h: .Hug, max_h: std.num.max(pop_room(v) - 330.0, 90.0), gap: 2.0, style: look }) { mut v => body(mut v) }
+}
+
+priv fn file_words_row(s: App, mut v: ui.View<Msg>, path: str, under: str) {
+    let p = s.paint()
+    let (kind, name) = file_words(s, path)
+    v.text_box("kind", kind, .Fixed(44.0), .Fixed(16.0), v.style(ui.Style { color: .Some(rgb(if kind == "VAR" || kind == "JS" { p.quiet } else { method_ink(p, kind) })), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }))
+    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        v.text_box("name", name, .Fill, .Fixed(17.0), v.style(ui.Style { color: .Some(rgb(p.ink)), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }))
+        if !under.is_empty() { v.text_box("under", under, .Fill, .Fixed(16.0), v.style(ui.Style { color: .Some(rgb(if under.starts_with("Also") { p.quiet } else { p.amber })), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })) }
+    }
+}
+
+priv fn push_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    let g = s.git
+    let small = ui.kit.ButtonStyle { size: .Sm }
+    git_pop(s, mut v, "Push changes") { mut v =>
+        let quiet = plain(p, mut v, p.quiet)
+        v.text("where", "To ${g.said.address}, branch ${g.said.branch}", quiet)
+        if !g.said.dirty.is_empty() { files_box(p, mut v) { mut v =>
+            for i in 0..g.said.dirty.len() {
+                let f = g.said.dirty[i]
+                let typed = g.typed.contains(f.path)
+                v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) }) }) { mut v =>
+                    v.col("box", ui.Box { w: .Fixed(18.0), h: .Hug }) { mut v => ui.kit.checkbox(mut v, "tick", "", if g.off.contains(f.path) { .Unchecked } else { .Checked }, .Git(.Tick(f.path.clone())), p.kit); v.describe(0u8, "Push ${f.path}") }
+                    file_words_row(s, mut v, f.path, if typed { "Typed password or token" } else { "" })
+                    if typed { ui.kit.button(mut v, "private", "Keep it private", small, p.kit, .Git(.KeepPrivate(f.path.clone()))) } else { v.text_box("how", f.how, .Hug, .Fixed(17.0), quiet) }
+                }
+            }
+        } }
+        if g.said.ahead > 0 { v.text("ahead", "${if g.said.ahead == 1 { "1 commit that is already made goes" } else { "${g.said.ahead} commits that are already made go" }} along.", quiet) }
+        if !g.said.dirty.is_empty() { v.col("say", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text("label", "Message", quiet)
+            v.field("message", "What changed", g.message, small_field(p, mut v, g.message.is_empty()), { move t => Msg.Git(.Message(move t)) })
+            v.on_key(.Enter, ui.Mods {}, .Git(.PushNow))
+        } }
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 10.0, align: .Center }) { mut v =>
+            let n = g.said.waiting.len()
+            v.text_box("first", if n == 0 { "" } else if n == 1 { "Pulls the waiting change first." } else { "Pulls the $n waiting changes first." }, .Fill, .Fixed(17.0), quiet)
+            main_button(p, mut v, "push", "Push", g.can_push(), .PushNow)
+        }
+    }
+}
+
+/// The button that goes on, or a pale one while something is missing.
+priv fn main_button(p: Paint, mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: GitMsg) {
+    let size = ui.kit.ButtonStyle { kind: .Primary, size: .Sm }
+    if on { primary(p, mut v, key, label, size, .Git(move msg)); return }
+    let m = size.size.metrics()
+    v.row("wait", ui.Box { w: .Hug, h: .Fixed(m.h), align: .Center, style: v.style(ui.Style { bg: .Some(rgb(p.edge)), radius: size.radius, pad: m.pad }) }) { mut v => v.text_box("label", label, .Hug, .Fixed(17.0), v.style(ui.Style { color: .Some(rgb(p.quiet)), font: ui.Font.sized(m.font_pt, ui.FACE_MEDIUM) })) }
+}
+
+priv fn changes_text(n: u64) -> str { if n == 1 { "1 change" } else { "$n changes" } }
+
+priv fn arrived_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    let g = s.git
+    git_pop(s, mut v, "${changes_text(g.came.len())} arrived") { mut v =>
+        let quiet = plain(p, mut v, p.quiet)
+        files_box(p, mut v) { mut v => for i in 0..g.came.len() {
+            let f = g.came[i]
+            v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) }) }) { mut v =>
+                file_words_row(s, mut v, f.path, if g.unread.contains(f.path) { "Its script changed" } else { "" })
+                v.text_box("how", if f.by.is_empty() { f.how } else { "${f.how}, by ${f.by}" }, .Hug, .Fixed(17.0), quiet)
+            }
+        } }
+        if g.roots.is_empty() { v.row("end", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v => v.space(); main_button(p, mut v, "ok", "OK", true, .Shut) }; return }
+        let names: Vec<str> = []
+        for r in g.roots { names.push(if r.is_empty() { "requests without a folder" } else { r.clone() }) }
+        v.text("off", "The new scripts in ${std.text.join(names, ", ")} are off until you turn them on.", plain(p, mut v, p.amber))
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            v.space()
+            ui.kit.button(mut v, "read", "Read the script", ui.kit.ButtonStyle { size: .Sm }, p.kit, .Git(.ReadScript))
+            ui.kit.button(mut v, "let", "Turn on", ui.kit.ButtonStyle { size: .Sm }, p.kit, .Git(.LetScripts))
+        }
+    }
+}
+
+priv fn clash_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    let g = s.git
+    git_pop(s, mut v, "Changed by you and someone else") { mut v =>
+        v.text("about", "Your requests are still as you left them. Choose which version to keep.", plain(p, mut v, p.quiet))
+        files_box(p, mut v) { mut v => for i in 0..g.clash.len() {
+            let f = g.clash[i]
+            let at: u64 = if g.mine.contains(f.path) { 0 } else if g.theirs.contains(f.path) { 1 } else { 2 }
+            v.row_ix(i, ui.Box { h: .Hug, gap: 8.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.xy(0.0, 5.0) }) }) { mut v =>
+                file_words_row(s, mut v, f.path, if f.by.is_empty() { "" } else { "Also changed by ${f.by}" })
+                let path = f.path.clone()
+                ui.kit.button(mut v, "mine", "Keep mine", ui.kit.ButtonStyle { kind: if at == 0 { .Secondary } else { .Ghost }, size: .Sm }, p.kit, .Git(.Pick { path: path.clone(), mine: true }))
+                v.describe(if at == 0 { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "Keep mine")
+                ui.kit.button(mut v, "theirs", "Use theirs", ui.kit.ButtonStyle { kind: if at == 1 { .Secondary } else { .Ghost }, size: .Sm }, p.kit, .Git(.Pick { path, mine: false }))
+                v.describe(if at == 1 { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "Use theirs")
+            }
+        } }
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            link(p, mut v, "folder", "Show the folder", .ShowFolder)
+            v.space()
+            ui.kit.button(mut v, "later", "Not now", ui.kit.ButtonStyle { size: .Sm }, p.kit, .Git(.Shut))
+            main_button(p, mut v, "on", "Continue", g.chosen(), .GoOn)
+        }
+    }
+}
+
+fn address_id() -> ui.Id { pop_id("git").child("all").child("where").child("address") }
+
+priv fn connect_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    let g = s.git
+    git_pop(s, mut v, "Connect to git") { mut v =>
+        let quiet = plain(p, mut v, p.quiet)
+        v.col("where", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            v.text("label", "Address of the repository", quiet)
+            v.field("address", "https://github.com/you/requests", g.url, small_field(p, mut v, g.url.is_empty()), { move t => Msg.Git(.Address(move t)) })
+            v.on_key(.Enter, ui.Mods {}, .Git(.Join))
+        }
+        if g.checked == "empty" {
+            let n = s.saved.len()
+            v.text("empty", "This repository is empty. ${if n == 0 { "The requests that you make go there." } else if n == 1 { "Your request goes there." } else { "Your $n requests go there." }} The history, cookies, tokens and private values stay on this computer.", plain(p, mut v, p.ink))
+        } else if g.checked == "full" {
+            v.text("full", "This repository has files in it. They go into a new folder, and the app opens it. Your own requests stay in ${s.short_folder()}.", plain(p, mut v, p.ink))
+            v.row("place", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("to", s.short(g.to), .Fill, .Fixed(17.0), plain(p, mut v, p.name))
+                ui.kit.button(mut v, "change", "Change", ui.kit.ButtonStyle { size: .Sm }, p.kit, .PickFile(.Clone))
+            }
+        }
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            link(p, mut v, "new", "Create one on GitHub", .Git(.Web("https://github.com/new")))
+            v.space()
+            main_button(p, mut v, "join", if g.checked == "empty" { "Connect" } else if g.checked == "full" { "Get the requests" } else { "Continue" }, !g.url.trim().is_empty(), .Join)
+        }
+    }
+}
+
+priv fn busy_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    let op = s.git.first.op
+    let title = if op == "check" { "Looking at the repository" } else if op == "clone" { "Getting the requests" } else if op == "link" { "Connecting" } else if s.git.push { "Pushing" } else { "Pulling" }
+    git_pop(s, mut v, title) { mut v =>
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("about", "If git asks you to sign in, do that in the window it opens.", .Fill, .Fixed(17.0), plain(p, mut v, p.quiet))
+            if s.git_can_stop() { ui.kit.button(mut v, "stop", "Cancel", ui.kit.ButtonStyle { size: .Sm }, p.kit, .Git(.Stop)) }
+        }
+    }
+}
+
+priv fn failed_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    let g = s.git
+    let op = g.first.op
+    let what = if op == "check" || op == "clone" || op == "link" { "Could not connect" } else if g.push { "Could not push" } else { "Could not pull" }
+    git_pop(s, mut v, if g.signin { "Git couldn't sign in" } else { what }) { mut v =>
+        let quiet = plain(p, mut v, p.quiet)
+        let safe = if op == "check" || op == "clone" || op == "link" { "" } else if g.push { "Nothing was pushed. Your changes are still on this computer." } else { "Your requests are as you left them." }
+        if !g.signin { v.text("why", g.trouble, plain(p, mut v, p.ink)) }
+        if !safe.is_empty() { v.text("safe", safe, quiet) }
+        if !g.detail.is_empty() {
+            v.text("said", "Git said:", quiet)
+            v.scroll("words", ui.Box { w: .Fill, h: .Hug, max_h: 150.0, style: v.style(ui.Style { bg: .Some(rgb(p.panel)), radius: 6.0, pad: ui.Insets.xy(10.0, 8.0) }) }) { mut v => v.text("text", g.detail, v.style(ui.Style { color: .Some(rgb(p.name)), font: ui.Font.sized(11.5, ui.FACE_MONO) })) }
+        }
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            if g.signin { link(p, mut v, "help", "How to sign in", .Git(.Web("https://github.com/s-kris/transfuse/blob/main/docs/guide.md#sign-in-for-git"))) }
+            v.space()
+            main_button(p, mut v, "again", "Try again", true, .Retry)
+        }
+    }
+}
+
+priv fn no_git_page(s: App, mut v: ui.View<Msg>) {
+    let p = s.paint()
+    git_pop(s, mut v, "Git isn't installed") { mut v =>
+        let quiet = plain(p, mut v, p.quiet)
+        if s.git.boxed { v.text("about", "The Flatpak and the snap of Transfuse can't use the git on your computer. Get the .deb or the AppImage from the download page for this.", quiet) }
+        else { v.text("about", "Transfuse uses the git on your computer. Install it once, then come back to this window.", quiet) }
+        v.row("end", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center }) { mut v =>
+            if s.git.boxed { v.space(); main_button(p, mut v, "page", "Download page", true, .Web("https://github.com/s-kris/transfuse/releases/latest")); return }
+            if transfuse.LINUX { v.text_box("command", "sudo apt install git", .Fill, .Fixed(17.0), v.style(ui.Style { color: .Some(rgb(p.name)), font: ui.Font.sized(12.0, ui.FACE_MONO) })) } else { v.space() }
+            ui.kit.button(mut v, "again", "I have it now", ui.kit.ButtonStyle { size: .Sm }, p.kit, .Git(.Connect))
+            if transfuse.MAC { main_button(p, mut v, "get", "Install git", true, .Install) } else if transfuse.LINUX { main_button(p, mut v, "get", "Copy", true, .CopyInstall) } else { main_button(p, mut v, "get", "Get git", true, .Web("https://git-scm.com/download/win")) }
+        }
+    }
+}

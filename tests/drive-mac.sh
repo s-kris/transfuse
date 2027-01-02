@@ -7,7 +7,8 @@ app=$1 out=$2 here=$(cd "$(dirname "$0")" && pwd)
 home=$(mktemp -d)
 box=$home/Transfuse
 cc "$here/hand.c" -o "$home/hand" -framework ApplicationServices -framework Carbon
-hand() { "$home/hand" "$@"; }
+tool=$home/hand
+hand() { "$tool" "$@"; }
 export LC_ALL=en_US.UTF-8
 
 shot() { screencapture -x "$out-$1.png"; }
@@ -38,9 +39,13 @@ pick() { click 187 56; accept "$@"; }
 hotkey() { defaults write com.apple.symbolichotkeys AppleSymbolicHotKeys -dict-add "$1" "<dict><key>enabled</key><$2/><key>value</key><dict><key>type</key><string>standard</string><key>parameters</key><array><integer>32</integer><integer>49</integer><integer>1048576</integer></array></dict></dict>"; }
 hotkey 64 false; hotkey 61 true
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u; sleep 2
-start() { open -n --env HOME="$home" "$app"; sleep "$1"; pid=$(pgrep -f "$app/Contents/MacOS/transfuse") || fail 'opening'; }
+start() { open -n --env HOME="$home" "$app"; sleep "$1"; pid=$(pgrep -f "$app/Contents/MacOS/transfuse") || fail 'opening'; seen || fail 'showing the window'; }
+# A busy machine can need longer than that to show the window.
+seen() { for _ in $(seq 30); do hand window "$pid" > /dev/null && return; sleep 1; done; return 1; }
 start 6
-trap 'kill $pid 2>/dev/null || true' EXIT
+# The bash of macOS says that all is well when it stops at a name that isn't set, so only the last line says so.
+worked=
+trap 'kill $pid 2>/dev/null || true; [ -n "$worked" ] || exit 1' EXIT
 read -r left top width height <<< "$(hand window "$pid")" || fail 'finding the window'
 echo "window at $left,$top size $width,$height"
 shot open
@@ -135,4 +140,16 @@ echo "Window: $first, zoomed $zoomed, opened again $again, then $back. Kept: $(c
 # The Dock can change its size while the app starts, so the height can differ a little.
 near() { [ "${1% *}" = "${2% *}" ] && [ $((${1##* } - ${2##* })) -ge -12 ] && [ $((${1##* } - ${2##* })) -le 12 ]; }
 ! near "$first" "$zoomed" && near "$zoomed" "$again" && [ "$first" = "$back" ] || fail 'opening a zoomed window again'
+
+# The requests in git.
+old=$home
+say() { paste "$1"; }
+git_open() { home=$1; start 5; read -r left top width height <<< "$(place)"; }
+git_settings() { key 43 cmd; }
+press_return() { key $RETURN; }
+git_close() { quit 'after using git'; }
+. "$here/drive-git.sh"
+use_git "$old/git one"
+get_git "$old/git two" "$old/git one"
+worked=1
 echo "RESULT everything worked"

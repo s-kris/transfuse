@@ -6,6 +6,7 @@ Transfuse 0.38.0 is faster when you send many requests: they share a connection,
 
 ### Added
 
+- **Not released yet:** Share your requests with git in the app. Connect an empty repository in Settings, under Requests, or paste the address of your team's repository to get their requests. A line above History then shows what there is to pull and push. Push shows each changed file, and a file with a typed password or token starts without a tick. If you and someone else changed the same lines, you choose which version to keep. It works with GitHub, GitLab and every other git server, and uses the git and the sign-in on your computer. Before, you needed another program for this. ([#150](https://github.com/s-kris/transfuse/issues/150))
 - **0.38.0:** Send several requests of a folder at a time with `transfuse run Shop --parallel 8`. The results still show in order. A request with a script or a value to save waits for the ones before it, and the ones after it wait for it. Before, a run always sent one request after another. Thanks to robbyklein for the idea.
 - **0.38.1:** See the certificate of a server. After a request over `https://`, click Headers beside the reply, and then Certificate at the bottom. It shows who the certificate is for, who issued it, how long it is valid, the names it covers and its fingerprint, and you can copy it. Before, you needed another program for that. Thanks to ddatsh for the idea.
 - **0.38.1:** Read a reply that is Base64, or a value in JSON that is. Click it, and then Decode. The text in it shows under the reply, with JSON, XML and HTML laid out. Before, you needed a script or another app for this, because the Base64 button under the reply only turns a reply into Base64. Thanks to ddatsh for the idea.
@@ -19,6 +20,7 @@ Transfuse 0.38.0 is faster when you send many requests: they share a connection,
 
 ### Fixed
 
+- **Not released yet:** A script that changes outside the app, for example with `git pull`, is off until you have read it and clicked Turn on. Before, someone else's new script ran without asking if you had turned on the scripts of that collection earlier.
 - **0.38.2:** A very quick drag over the text in a field, such as the address, selects all the text up to where you let go. Before, the selection could stop too early if the computer was slow, on Mac, Windows and Linux.
 - **0.38.1:** On Macs with an Intel chip, the app shows its text and icons. Before, some of these Macs, such as a MacBook Pro from 2019, showed only empty boxes. Thanks to MarcDBehr for the report.
 - **0.38.1:** On a Mac, you can select the name of a request by dragging over it. Before, this moved the window most of the time. Thanks to feisar-uk for the report.

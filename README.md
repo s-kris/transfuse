@@ -57,7 +57,7 @@ The Mac app is signed, and Apple has checked it for malware. The Windows app isn
 - **Requests:** sends [queries, forms and files](https://transfuseapp.com/docs/requests/), [GraphQL](https://transfuseapp.com/docs/graphql/), [gRPC](https://transfuseapp.com/docs/grpc/) and [WebSockets](https://transfuseapp.com/docs/websockets/), and shows [event streams](https://transfuseapp.com/docs/event-streams/) live.
 - **Replies:** lays out JSON, collapses or filters out the parts you don't need, finds text in long replies, and shows where the time went.
 - **Import:** brings in [Postman](https://transfuseapp.com/docs/import-postman/) and [Bruno](https://transfuseapp.com/docs/import-bruno/) collections, [OpenAPI and Swagger files](https://transfuseapp.com/docs/import-openapi/) and [curl commands](https://transfuseapp.com/docs/curl/). Copies requests as curl, JavaScript or Python.
-- **Your files:** keeps each request as a `.http` file in `~/Transfuse`, or in [a folder you share with git](https://transfuseapp.com/docs/settings/#use-another-folder). It can also [share a request or a folder as one file](https://transfuseapp.com/docs/share-requests/), which Postman can open too.
+- **Your files:** keeps each request as a `.http` file in `~/Transfuse`, or in [another folder](https://transfuseapp.com/docs/settings/#use-another-folder). [Pulls and pushes them with git](docs/guide.md#share-requests-with-git), and lets you choose when two people changed the same request. It can also [share a request or a folder as one file](https://transfuseapp.com/docs/share-requests/), which Postman can open too.
 - **Sign-ins:** [bearer token, Basic, Digest, NTLM, AWS signature and OAuth 2.0](https://transfuseapp.com/docs/sign-ins/), for one request or a whole folder, with [environments](https://transfuseapp.com/docs/environments/) for local and production.
 - **Tests:** [checks](https://transfuseapp.com/docs/checks/) replies without scripts, runs Postman-style [scripts](docs/guide.md#scripts) before and after a request, [uses values from one reply](https://transfuseapp.com/docs/values/) in the next request, and [runs whole folders](https://transfuseapp.com/docs/folders/) or requests in your own order, also with a CSV or JSON file.
 - **Command line:** [`transfuse run`](https://transfuseapp.com/docs/command-line/) works in a terminal, CI or cron.
@@ -65,13 +65,13 @@ The Mac app is signed, and Apple has checked it for malware. The Windows app isn
 - **AI tools:** Claude Code, Cursor and others can [send your saved requests](https://transfuseapp.com/docs/ai-tools/) through MCP.
 - **Network:** [cookies, a proxy and client certificates](https://transfuseapp.com/docs/settings/#cookies).
 
-It has no sync. [The limits](https://transfuseapp.com/docs/limits/) are in the docs too.
+It has no sync of its own. [The limits](https://transfuseapp.com/docs/limits/) are in the docs too.
 
 The docs describe the newest release. [docs/guide.md](docs/guide.md) has the same text for the code you are looking at.
 
 ## Privacy
 
-There is no account and no tracking. The app goes online only for requests that you or your AI tools send, for the sign-ins you set up, and for a daily [update check](https://transfuseapp.com/docs/updates/) that you can turn off. The check reports how many requests were sent, and nothing about them. You can turn off that report by itself.
+There is no account and no tracking. The app goes online only for requests that you or your AI tools send, for the sign-ins you set up, for [git](docs/guide.md#share-requests-with-git) if your folder is in a repository, and for a daily [update check](https://transfuseapp.com/docs/updates/) that you can turn off. The check reports how many requests were sent, and nothing about them. You can turn off that report by itself.
 
 Your requests are plain text files, and so are the tokens and passwords you type into them.
 

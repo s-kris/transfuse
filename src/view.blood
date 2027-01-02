@@ -226,10 +226,10 @@ fn App.ask_w(s: App, w: f32) -> f32 { std.num.max(s.layout.ask_in(w), if s.choic
 fn draw(s: App, mut v: ui.View<Msg>) {
     v.stack("window", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         window(s, mut v)
-        if s.settings { settings(s, mut v) } else if s.sharing is .Some(x) { if x.renewal is .Some(r) { renewal(s, x, r, mut v) } else { sharing(s, x, mut v) } } else if s.about is .Some(x) { about(s, x, mut v) }
+        if s.git.up() { git_page(s, mut v) } else if s.settings { settings(s, mut v) } else if s.sharing is .Some(x) { if x.renewal is .Some(r) { renewal(s, x, r, mut v) } else { sharing(s, x, mut v) } } else if s.about is .Some(x) { about(s, x, mut v) }
         if s.dragging { side_drop(s, mut v) }
     }
-    if !s.settings && s.sharing is .None && s.about is .None { deed_keys(s, mut v) }
+    if !s.settings && !s.git.up() && s.sharing is .None && s.about is .None { deed_keys(s, mut v) }
     menu_keys(s, mut v)
 }
 
@@ -423,7 +423,7 @@ priv fn grip(s: App, mut v: ui.View<Msg>, key: str, which: Grip, line: u32) {
 /// The folder with the requests, with `~` for the user's home.
 fn App.short_folder(s: App) -> str { s.short(s.folder) }
 
-priv fn App.short(s: App, folder: str) -> str {
+fn App.short(s: App, folder: str) -> str {
     if s.home.ends_with("/Transfuse") || s.home.ends_with("\\Transfuse") {
         // The user's home, with the slash at its end.
         let top = s.home[0..s.home.len() - 9].clone()
@@ -496,6 +496,7 @@ priv fn side(s: App, mut v: ui.View<Msg>, w: f32) {
             let look = v.style(ui.Style { color: .Some(rgb(p.green)), hover_bg: .Some(rgb(p.edge)), radius: 5.0, font: ui.Font.sized(12.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(8.0, 5.0) })
             v.button_box("mock", "Mock server: ${s.mock.dir}", .Fill, .Fixed(26.0), look, .Run(s.mock.dir.clone()))
         }
+        git_line(s, mut v)
         v.row("more", ui.Box { h: .Fixed(24.0), gap: 6.0, align: .Center }) { mut v =>
             let look = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
             ui.kit.button(mut v, "past", if s.on_past { "Requests" } else { "History" }, look, p.kit, .History)
@@ -517,7 +518,7 @@ priv fn name_w(s: App, w: f32) -> Option<f32> {
 fn on_bar(s: App, x: f32, y: f32, w: f32) -> bool {
     if y >= SIDE_TOP { return false }
     let side_w = s.layout.side_in(w)
-    if x < side_w || s.settings || s.sharing is .Some(_) || s.about is .Some(_) { return true }
+    if x < side_w || s.settings || s.git.up() || s.sharing is .Some(_) || s.about is .Some(_) { return true }
     // The buttons and the environment are on the right.
     name_w(s, w) is .Some(name) && x > side_w + 14.0 + name && x < w - 530.0 + 40.0
 }
@@ -597,13 +598,13 @@ priv fn pop_head(p: Paint, mut v: ui.View<Msg>, title: str, body: |mut ui.View<M
 
 const GROUPS: [str; 6] = ["Look", "Text", "Shortcuts", "Requests", "Network", "App"]
 /// Each setting, its place in `GROUPS`, and the words that a search finds it by.
-const SETTINGS: [(str, u64, str); 26] = [
+const SETTINGS: [(str, u64, str); 27] = [
     ("theme", 0, "appearance system light dark theme mode"), ("colour", 0, "colour color accent button caret red orange green blue purple grey")
     ("zoom", 0, "zoom larger smaller size scale"), ("compact", 0, "compact layout dense rows")
     ("text", 1, "text font size larger smaller"), ("font", 1, "font typeface monospace fixed-width"), ("wrap", 1, "wrap long lines"), ("numbers", 1, "line numbers")
     ("indent", 1, "indentation indent tab spaces json"), ("laid", 1, "lay out json xml html format pretty raw")
     ("keys", 2, "shortcuts keys keyboard hotkeys send new request save settings zoom change")
-    ("folder", 3, "saved requests folder path location files directory change"), ("fresh", 3, "headers for new requests default"), ("by-hand", 3, "save requests automatically autosave auto-save manual by hand changes draft"), ("limit", 3, "time limit timeout seconds")
+    ("folder", 3, "saved requests folder path location files directory change"), ("git", 3, "git github gitlab repository sync team share pull push"), ("fresh", 3, "headers for new requests default"), ("by-hand", 3, "save requests automatically autosave auto-save manual by hand changes draft"), ("limit", 3, "time limit timeout seconds")
     ("history", 3, "keep a history past clear"), ("backup", 3, "backup restore export save"), ("ask", 3, "backup restore export save")
     ("proxy", 4, "proxy http socks"), ("certs", 4, "client certificates tls ssl mtls pem p12 pfx key"), ("cookies", 4, "cookies jar clear")
     ("start", 5, "at the start open last request launch"), ("updates", 5, "look for updates automatically version check"), ("usage", 5, "share anonymous usage statistics analytics telemetry privacy tracking"), ("version", 5, "version update check about"), ("reset", 5, "reset defaults")
@@ -721,6 +722,9 @@ priv fn all_settings(s: App, mut v: ui.View<Msg>) {
             if s.folder != s.home { ui.kit.button(mut v, "home", "Use ${s.short(s.home)}", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, p.kit, .HomeFolder) }
             ui.kit.button(mut v, "other", "Use another", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, p.kit, .PickFile(.Folder))
             ui.kit.button(mut v, "show", "Open folder", small, p.kit, .ShowFolder)
+        }
+        setting(s, mut v, "git", "Git", git_about(s), ink, quiet) { mut v =>
+            if s.git.said.address.is_empty() { ui.kit.button(mut v, "connect", "Connect", small, p.kit, .Git(.Connect)) }
         }
         let about_new = if s.new_headers.is_empty() { "New requests start without headers. To change that, open a request that has the ones you want and click the button." } else { "New requests start with ${s.new_headers.replace("\n", ", ")}" }
         setting(s, mut v, "fresh", "Headers for new requests", about_new, ink, quiet) { mut v =>
@@ -2040,7 +2044,8 @@ priv fn scripts(s: App, mut v: ui.View<Msg>, w: f32, h: f32) {
         }
         let off = any && !on
         let dir = if s.script_dirs.is_empty() { "" } else { s.script_dirs[s.script_dirs.len() - 1].clone() }
-        let line = if off { "The scripts of this collection are off. Read them first." }
+        let line = if off && s.new_script { "A script here changed outside the app. Read it, then turn them on." }
+            else if off { "The scripts of this collection are off. Read them first." }
             else if !dir.is_empty() { "The scripts of the $dir folder run first." }
             else if after { "JavaScript with pm, such as pm.test and pm.expect." }
             else { "JavaScript with pm, such as pm.environment.set." }
