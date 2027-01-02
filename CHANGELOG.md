@@ -19,6 +19,7 @@ Transfuse 0.38.0 is faster when you send many requests: they share a connection,
 
 ### Fixed
 
+- **0.38.1:** On Macs with an Intel chip, the app shows its text and icons. Before, some of these Macs, such as a MacBook Pro from 2019, showed only empty boxes. Thanks to MarcDBehr for the report.
 - **0.38.1:** On a Mac, you can select the name of a request by dragging over it. Before, this moved the window most of the time. Thanks to feisar-uk for the report.
 - **0.38.1:** A JSON data file for a run shows an error when a row has two values with the same name, such as `"name"` and `" name "`. Before, the run used the second one without saying so. A value without a name is skipped, as in a CSV file. Thanks to muhammadrauf786.
 - **0.38.1:** Web pages on the private addresses `172.16.0.0` to `172.31.255.255` can read replies from a mock server. Docker and phone hotspots use these addresses. Before, the browser blocked the page. Thanks to muhammadrauf786 for the report and h4sec for the fix.

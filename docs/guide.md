@@ -1110,7 +1110,7 @@ The app's own code is Blood. It relies on these things that are not:
 
 You need Blood 0.0.30 and a Clang newer than Apple's version 16 ([anomalyco/blood#1926](https://github.com/anomalyco/blood/issues/1926)). Put it in `.toolchain/` or set `BLOOD_CC`.
 
-For an app as small as the released one, run [tools/toolchain.sh](../tools/toolchain.sh) on a Mac with Apple silicon. It downloads 1.5 GB and puts LLVM's Clang and linker in `.toolchain/`. The build then also needs `python3`, for [tools/pack-shaders.py](../tools/pack-shaders.py). Without that linker the app works the same and is about 0.4 MB larger.
+For an app as small as the released one, run [tools/toolchain.sh](../tools/toolchain.sh) on a Mac with Apple silicon. It downloads 1.5 GB and puts LLVM's Clang and linker in `.toolchain/`. The build then also needs `python3`, for [tools/pack-shaders.py](../tools/pack-shaders.py). Without that linker the app works the same and is about 0.4 MB larger. The app for Intel Macs can't be built without it, because `tools/pack-shaders.py` also works around a bug that hides all text on those Macs ([anomalyco/blood#13371](https://github.com/anomalyco/blood/issues/13371)).
 
 On Windows and Linux, the released app also has changes to how Blood's `ui` package draws text, so Persian, Arabic, Hebrew and other languages look right. They are in [tools/text](../tools/text). On Linux, the changes in [tools/drop](../tools/drop) let you drop a file on the window, and give the window a title bar on GNOME. [tools/patch-text.py](../tools/patch-text.py) puts them all in. See [platforms.yml](../.github/workflows/platforms.yml) for the whole build.
 
