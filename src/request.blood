@@ -198,7 +198,7 @@ fn Request.header_pairs(r: Request) -> Vec<(str, str)> {
         let name = line[0..colon].trim()
         let value = line[colon + 1..line.len()].trim()
         // `Basic name:password` is easier to read, and names can be filled in.
-        if same_name(name, "authorization") && value.len() > 6 && same_name(value[0..6], "basic ") && value.contains(":") {
+        if same_name(name, "authorization") && value.len() > 6 && starts_with_name(value, "basic ") && value.contains(":") {
             out.push((name.clone(), "Basic ${basic(value[6..value.len()].trim())}"))
         } else { out.push((name.clone(), value.clone())) }
     }
@@ -280,6 +280,15 @@ fn same_name(a: str, b: str) -> bool {
     true
 }
 
+/// Whether `a` starts with the ASCII `prefix`, ignoring ASCII case.
+fn starts_with_name(a: str, prefix: str) -> bool {
+    if a.len() < prefix.len() { return false }
+    for i in 0..prefix.len() {
+        if lower(a.byte(i)) != lower(prefix.byte(i)) { return false }
+    }
+    true
+}
+
 priv fn host_of(url: str) -> str {
     let end = url.len()
     for stop in ["/", "?", "#"] { end = std.num.min(end, url.find(stop) ?? end) }
@@ -291,4 +300,10 @@ priv fn host_of(url: str) -> str {
 priv fn trim_cr(line: str) -> str {
     let end = if line.ends_with("\r") { line.len() - 1 } else { line.len() }
     line[0..end].clone()
+}
+
+test "header_pairs ignores non-ascii Authorization Basic prefix straddling byte 6" {
+    let r = Request { method: "GET", url: "https://example.invalid/", headers: "Authorization: Basicé a:b\n" }
+    let pairs = r.header_pairs()
+    assert pairs.len() == 1 && pairs[0].1 == "Basicé a:b"
 }
