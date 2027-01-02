@@ -14,6 +14,7 @@ test "scripts of a collection only run once the user says so" {
     provide { std.sys.MemFs } {
         let r = Request { url: "a.test", before: "1" }
         let c = Carry { exe: .Some("/x/transfuse") }
+        save("/box", "Shop/In/A", r)?
         assert may_run("/box", "Shop") is .None && !c.waits("/box", "Shop/A", r)
         assert let_run("/box", "Shop", .Some(true)) && let_run("/box", "", .Some(false)) && let_run("/box", "A b", .Some(true))
         assert may_run("/box", "Shop") == .Some(true) && may_run("/box", "") == .Some(false) && may_run("/box", "A b") == .Some(true) && may_run("/box", "Shop 2") is .None
@@ -29,6 +30,39 @@ test "scripts of a collection only run once the user says so" {
         for s in scripts_for("/box", "Shop/In/A", r, false) { names.push("${s.name} ${s.code}") }
         assert names == ["The script of the folder Shop/In 3", "The script 1"] && script_folders("/box", "Shop/In/A") == ["Shop", "Shop/In"]
         assert belongs("Shop/.after.js") && belongs("Shop/In/.before.js") && !belongs("Shop/.x.js") && !belongs(".scripts")
+    }
+}
+
+test "a script that changes outside the app is off until it is allowed again" {
+    provide { std.sys.MemFs } {
+        let c = Carry { exe: .Some("/x/transfuse") }
+        let r = Request { url: "a.test", before: "1", after: "2" }
+        save("/box", "Shop/A", r)?
+        replace_file("/box/Shop/.before.js", "3\n")?
+        assert let_run("/box", "Shop", .Some(true)) && c.waits("/box", "Shop/A", r)
+        // Git on Windows can write other line ends.
+        replace_file("/box/Shop/.before.js", "3\r\n")?
+        assert c.waits("/box", "Shop/A", r)
+        for new in [Request { url: "a.test", before: "1", after: "evil" }, Request { url: "a.test", before: "evil" }] {
+            assert may_run("/box", "Shop") == .Some(true) && !c.waits("/box", "Shop/A", new) && !may_run_these("/box", "Shop/A", new)
+            let carry = Carry { exe: .Some("/x/transfuse") }
+            assert carry.scripts_after("/box", "Shop/A", new, Reply { status: 200 }).is_empty() && carry.miss == [SCRIPTS_OFF]
+        }
+        replace_file("/box/Shop/.before.js", "evil")?
+        assert !c.waits("/box", "Shop/A", r) && let_run("/box", "Shop", .Some(true)) && c.waits("/box", "Shop/A", r)
+        // A new name for the collection doesn't allow what nobody has read.
+        save("/box", "Toys/A", Request { url: "a.test", before: "1", after: "worse" })?
+        rename_run("/box", "Shop", "Toys")
+        assert may_run("/box", "Shop") is .None && may_run("/box", "Toys") == .Some(true) && !may_run_these("/box", "Toys/A", Request { url: "a.test", after: "worse" }) && may_run_these("/box", "Toys/A", r)
+        // What an older version allowed stays allowed as it is now.
+        replace_file("/old/Shop/A.http", r.to_file())?
+        replace_file("/old/.scripts", "/old\non Shop\noff B\n")?
+        assert c.waits("/old", "Shop/A", r)
+        mark_old_scripts("/old")
+        assert c.waits("/old", "Shop/A", r) && !c.waits("/old", "Shop/A", Request { url: "a.test", before: "evil" }) && may_run("/old", "B") == .Some(false)
+        // A script that is typed here is allowed, and old marks go at some point.
+        for i in 0..450u64 { note_own("/old", ["$i"]) }
+        assert is_read("/old", "449") && !is_read("/old", "0") && c.waits("/old", "Shop/A", r)
     }
 }
 
@@ -86,6 +120,12 @@ test "scripts of a Postman collection come in and go out again" {
     }
 }
 
+/// Sends a request whose scripts the user has read.
+priv fn send_read(box: str, name: str, r: Request, wait: u64, mut c: Carry) -> Result<Reply, str> needs { std.sys.Host, Keys } {
+    note_own(box, [r.before.clone(), r.after.clone()])
+    send_own(box, name, r, wait, mut c)
+}
+
 test "scripts run before a request and after its reply" {
     provide { std.sys.Host, Keys } {
         if std.sys.Env.var("TRANSFUSE_LIVE") is .None { return }
@@ -94,33 +134,34 @@ test "scripts run before a request and after its reply" {
         replace_file(std.path.join(box, "Local.env"), "host=127.0.0.1:8765\napi_token=s3cret\n")?
         replace_file(std.path.join(box, "S/.before.js"), "pm.variables.set('from', 'folder')")?
         let _ = let_run(box, "S", .Some(true))
+        note_own(box, [folder_script(box, "S", false)])
         let c = Carry { env: "Local", exe: .Some("build/transfuse") }
         let r = Request { url: "{{host}}/x?a={{from}}", before: "pm.request.headers.add({key: 'X-Hi', value: pm.variables.get('from') + '!'}); console.log('one')", after: "const h = pm.response.json(); pm.test('ok', () => pm.response.to.have.status(200)); pm.environment.set('who', 'é {{api_token}}'); console.log(h)" }
-        let .Ok(got) = send_own(box, "S/A", r, 9000, mut c) else { assert false; return }
+        let .Ok(got) = send_read(box, "S/A", r, 9000, mut c) else { assert false; return }
         let text = std.text.from_utf8_lossy(got.body)
         assert text.contains("folder!") && text.contains("a=folder") && c.miss.is_empty() && c.passed() == "1 test passed" && c.log.len() == 2
         assert c.vals.lookup("who") == .Some("$FROM_REPLY${"é {{api_token}}"}")
         // The next request has the value, and not what is only for the one before.
-        let next = send_own(box, "S/B", Request { method: "POST", url: "{{host}}/x", body: "{{who}} {{from}}", after: "pm.test('no {s3cret}', () => pm.expect(pm.variables.get('api_token')).to.eql('b')); pm.test('b')" }, 9000, mut c)
+        let next = send_read(box, "S/B", Request { method: "POST", url: "{{host}}/x", body: "{{who}} {{from}}", after: "pm.test('no {s3cret}', () => pm.expect(pm.variables.get('api_token')).to.eql('b')); pm.test('b')" }, 9000, mut c)
         assert next is .Ok(_) && c.miss.len() == 1 && c.miss[0].starts_with("Test failed: no {(hidden)}.") && !c.miss[0].contains("s3cret")
         // A test that expects a status makes that one right.
         let tea = Request { url: "{{host}}/teapot", after: "pm.test('tea', () => pm.response.to.have.status(418))" }
-        assert send_own(box, "S/C", tea, 9000, mut c) is .Ok(_) && c.well(418)
+        assert send_read(box, "S/C", tea, 9000, mut c) is .Ok(_) && c.well(418)
         // A mistake before the request stops it, and one after the reply doesn't lose the reply.
-        assert send_own(box, "S/D", Request { url: "{{host}}/x", before: "nope()" }, 9000, mut c) is .Err(why) && why == "Not sent. The script, line 1: ReferenceError: ${if MAC { "Can't find variable: nope" } else { "'nope' is not defined" }}"
-        assert send_own(box, "S/D", Request { url: "{{host}}/x", after: "for (;;);" }, 9000, mut c) is .Ok(_) && c.miss == [TOO_LONG]
+        assert send_read(box, "S/D", Request { url: "{{host}}/x", before: "nope()" }, 9000, mut c) is .Err(why) && why == "Not sent. The script, line 1: ReferenceError: ${if MAC { "Can't find variable: nope" } else { "'nope' is not defined" }}"
+        assert send_read(box, "S/D", Request { url: "{{host}}/x", after: "for (;;);" }, 9000, mut c) is .Ok(_) && c.miss == [TOO_LONG]
         // It can send requests of its own, which the user sees.
         let ask = Request { url: "{{host}}/x", before: "const r = await pm.sendRequest({url: 'http://' + pm.environment.get('host') + '/login?k=' + pm.environment.get('api_token'), method: 'POST', body: 'hi'}); pm.request.headers.add({key: 'X-Got', value: r.code + r.json().method}); await pm.sendRequest('http://127.0.0.1:1').catch(e => pm.variables.set('e', e.message))", after: "pm.sendRequest('http://' + pm.environment.get('host') + '/teapot', (e, r) => pm.test('tea', () => pm.expect(r.code).to.equal(418)))" }
-        let .Ok(got) = send_own(box, "S/F", ask, 9000, mut c) else { assert false; return }
+        let .Ok(got) = send_read(box, "S/F", ask, 9000, mut c) else { assert false; return }
         assert std.text.from_utf8_lossy(got.body).contains("200POST") && c.passed() == "1 test passed" && c.log.len() == 3
         assert c.log[0].starts_with("Sent by the script: POST http://127.0.0.1:8765/login?k=(hidden): 200 in ") && c.log[1].starts_with("Sent by the script: GET http://127.0.0.1:1: ") && c.log[2].contains("/teapot: 418 in ")
         // It can't go on for ever.
-        assert send_own(box, "S/F", Request { url: "{{host}}/x", before: "for (;;) await pm.sendRequest('http://127.0.0.1:8765/x').catch(e => { if (e.message.includes('50 requests')) throw e })" }, 9000, mut c) is .Err(why) && why == "Not sent. The script: Not sent. A script can send 50 requests." && c.log.len() == 51
+        assert send_read(box, "S/F", Request { url: "{{host}}/x", before: "for (;;) await pm.sendRequest('http://127.0.0.1:8765/x').catch(e => { if (e.message.includes('50 requests')) throw e })" }, 9000, mut c) is .Err(why) && why == "Not sent. The script: Not sent. A script can send 50 requests." && c.log.len() == 51
         // Without the user's word it only says so.
         assert send_own(box, "Other/E", Request { url: "{{host}}/x", before: "nope()" }, 9000, mut c) is .Ok(_) && c.miss == [SCRIPTS_OFF]
         assert let_run(box, "Other", .Some(false)) && send_own(box, "Other/E", Request { url: "{{host}}/x", before: "nope()" }, 9000, mut c) is .Ok(_) && c.miss.is_empty()
         c.exe = .Some("/nowhere/transfuse")
-        assert send_own(box, "S/A", r, 9000, mut c) is .Err(why) && why.contains("is missing")
+        assert send_read(box, "S/A", r, 9000, mut c) is .Err(why) && why.contains("is missing")
         std.sys.Fs.remove_tree(box)?
     }
 }

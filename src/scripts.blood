@@ -8,7 +8,7 @@ priv const BEFORE: str = "# @before"
 priv const AFTER: str = "# @after"
 priv const BEFORE_FILE: str = ".before.js"
 priv const AFTER_FILE: str = ".after.js"
-/// Which collections may run theirs. See `may_run`.
+/// Which collections may run theirs, and the scripts that the user has allowed there. See `may_run` and `may_run_these`.
 priv const ALLOWED: str = ".scripts"
 priv const ENGINE: str = "transfuse-scripts"
 /// The engine stops by itself after 2 seconds of work. This also ends one that waits.
@@ -72,25 +72,108 @@ pub fn may_run(folder: str, root: str) -> Option<bool> needs { std.sys.Fs } {
     .None
 }
 
+/// The same for the scripts of one request. Another program, such as `git pull`, can change a script after the user
+/// allowed the ones of its collection. Such a script stays off until the user has read it.
+pub fn may_run_these(folder: str, name: str, r: Request) -> bool needs { std.sys.Fs } {
+    if may_run(folder, root_of(name)) != .Some(true) { return false }
+    let notes = script_notes(folder)
+    // Versions before 0.39 only noted the collection.
+    if notes.contains("on ${root_of(name)}") { return true }
+    for after in [false, true] { for s in scripts_for(folder, name, r, after) { if !notes.contains(mark_of(s.code)) { return false } } }
+    true
+}
+
+/// How a script that is allowed is noted.
+priv fn mark_of(code: str) -> str { "ok ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(code.replace("\r\n", "\n").trim())))}" }
+
+/// The lines of the file, or none if it came along with someone else's requests.
+priv fn script_notes(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let lines = (read_text(std.path.join(folder, ALLOWED)) ?? "").lines()
+    if lines.is_empty() || lines[0] != folder { return [] }
+    lines.slice(1, lines.len())
+}
+
 priv fn allowed(folder: str) -> Vec<(str, bool)> needs { std.sys.Fs } {
     let out: Vec<(str, bool)> = []
-    let first = true
-    for line in (read_text(std.path.join(folder, ALLOWED)) ?? "").lines() {
-        if first { if line != folder { return out }; first = false; continue }
-        if line.starts_with("on ") { out.push((line[3..line.len()].clone(), true)) }
-        if line.starts_with("off ") { out.push((line[4..line.len()].clone(), false)) }
+    for line in script_notes(folder) {
+        for (word, on) in [("on ", true), ("read ", true), ("off ", false)] { if line.starts_with(word) { out.push((line[word.len()..line.len()].clone(), on)) } }
     }
     out
 }
 
-/// Notes what the user wants, or forgets it. Says whether that worked.
+/// Notes what the user wants, or forgets it. A yes is for the scripts that the collection has now. Says whether that worked.
 pub fn let_run(folder: str, root: str, on: Option<bool>) -> bool needs { std.sys.Fs } {
-    let had = allowed(folder)
+    let had = script_notes(folder)
     if on is .None && had.is_empty() { return true }
-    let text = "$folder\n"
-    for (name, was) in had { if name != root { text.push("${if was { "on" } else { "off" }} $name\n") } }
-    if on is .Some(on) { text.push("${if on { "on" } else { "off" }} $root\n") }
-    keep_private(std.path.join(folder, ALLOWED), text)
+    let out: Vec<str> = []
+    for line in had { if line != "on $root" && line != "read $root" && line != "off $root" { out.push(line.clone()) } }
+    if on is .Some(on) { out.push("${if on { "read" } else { "off" }} $root") }
+    if on == .Some(true) { for mark in marks_in(folder, .Some(root.clone())) { if !out.contains(mark) { out.push(mark.clone()) } } }
+    keep_script_notes(folder, out)
+}
+
+/// A renamed collection keeps what the user said. Its scripts that the user hasn't read stay off.
+pub fn rename_run(folder: str, from: str, to: str) needs { std.sys.Fs } {
+    let had = script_notes(folder)
+    if had.is_empty() { return }
+    let out: Vec<str> = []
+    for line in had {
+        let kept = line.clone()
+        for word in ["on ", "read ", "off "] {
+            if line == "$word$to" { kept = "" }
+            if line == "$word$from" { kept = "$word$to" }
+        }
+        if !kept.is_empty() { out.push(kept) }
+    }
+    let _ = keep_script_notes(folder, out)
+}
+
+priv fn keep_script_notes(folder: str, lines: Vec<str>) -> bool needs { std.sys.Fs } {
+    keep_private(std.path.join(folder, ALLOWED), "$folder\n${std.text.join(lines, "\n")}\n")
+}
+
+/// The marks of the scripts of a collection, or of all.
+priv fn marks_in(folder: str, root: Option<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let codes: Vec<str> = []
+    let dirs: Vec<str> = []
+    let saved: Option<Vec<Saved>> = try load(folder)
+    for s in saved ?? [] {
+        if root is .Some(root) && root_of(s.name) != root { continue }
+        codes.push(s.request.before.clone())
+        codes.push(s.request.after.clone())
+        for dir in folders_of(s.name) { if !dirs.contains(dir) { dirs.push(dir.clone()) } }
+    }
+    for dir in dirs { codes.push(folder_script(folder, dir, false)); codes.push(folder_script(folder, dir, true)) }
+    for code in codes { if !code.trim().is_empty() { let mark = mark_of(code); if !out.contains(mark) { out.push(mark) } } }
+    out
+}
+
+/// Whether this script is one that the user has allowed.
+pub fn is_read(folder: str, code: str) -> bool needs { std.sys.Fs } { script_notes(folder).contains(mark_of(code)) }
+
+/// How many marks are kept before the ones of old scripts go.
+priv const MARKS_MAX: u64 = 400
+
+/// Notes scripts that the user wrote here as allowed, in a collection that may run its own.
+pub fn note_own(folder: str, codes: [str]) needs { std.sys.Fs } {
+    let notes = script_notes(folder)
+    let had = notes.len()
+    for code in codes { if !code.trim().is_empty() && !notes.contains(mark_of(code)) { notes.push(mark_of(code)) } }
+    if notes.len() == had { return }
+    if notes.len() > MARKS_MAX {
+        let now = marks_in(folder, .None)
+        for code in codes { now.push(mark_of(code)) }
+        let some: Vec<str> = []
+        for line in notes { if !line.starts_with("ok ") || now.contains(line) { some.push(line.clone()) } }
+        notes = some
+    }
+    let _ = keep_script_notes(folder, notes)
+}
+
+/// Versions before 0.39 allowed whole collections. From now on that is for the scripts that are there.
+pub fn mark_old_scripts(folder: str) needs { std.sys.Fs } {
+    for line in script_notes(folder) { if line.starts_with("on ") { let _ = let_run(folder, line[3..line.len()].clone(), .Some(true)) } }
 }
 
 /// Forgets what the scripts of the last request did.
@@ -132,7 +215,7 @@ pub fn Carry.all_vals(c: Carry) -> Map<str, str> {
 }
 
 /// Whether scripts have to run before this request can be sent.
-pub fn Carry.waits(c: Carry, folder: str, name: str, r: Request) -> bool needs { std.sys.Fs } { !scripts_for(folder, name, r, false).is_empty() && c.lets(folder, name) }
+pub fn Carry.waits(c: Carry, folder: str, name: str, r: Request) -> bool needs { std.sys.Fs } { !scripts_for(folder, name, r, false).is_empty() && c.lets(folder, name, r) }
 
 /// Starts the scripts for one side of a request. `r` is the request that they see.
 pub fn Carry.begin(c: Carry, folder: str, name: str, r: Request, reply: Option<Reply>, list: Vec<Script>) -> Result<Play, str> needs { Keys, std.sys.Fs, std.sys.Process, std.sys.Clock } { Play.open(c.exe ?? "", c.given(folder, name, r, reply, list)) }
@@ -168,8 +251,8 @@ pub fn Carry.scripts_after(mut c: Carry, folder: str, name: str, r: Request, rep
     let first = c.early.clone()
     c.early = []
     c.add_tests(first)
-    if !c.lets(folder, name) {
-        if may_run(folder, root_of(name)) is .None && has_scripts(folder, name, r) { c.miss.push(SCRIPTS_OFF.clone()) }
+    if !c.lets(folder, name, r) {
+        if may_run(folder, root_of(name)) != .Some(false) && has_scripts(folder, name, r) { c.miss.push(SCRIPTS_OFF.clone()) }
         return []
     }
     let list = scripts_for(folder, name, r, true)
@@ -195,7 +278,7 @@ pub fn Carry.after_done(mut c: Carry, folder: str, name: str, done: Played) need
 
 const SCRIPTS_OFF: str = "The scripts of this request didn't run. Turn them on in the Scripts tab."
 
-priv fn Carry.lets(c: Carry, folder: str, name: str) -> bool needs { std.sys.Fs } { c.any_script || may_run(folder, root_of(name)) == .Some(true) }
+priv fn Carry.lets(c: Carry, folder: str, name: str, r: Request) -> bool needs { std.sys.Fs } { c.any_script || may_run_these(folder, name, r) }
 
 priv fn Carry.add_tests(mut c: Carry, list: Vec<Judged>) {
     for t in list {

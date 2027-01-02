@@ -656,3 +656,30 @@ test "a newer OpenAPI file asks before it updates its folder" {
 
 priv const API_ONE: str = "openapi: 3.0.0\ninfo: {title: Api}\nservers: [{url: 'https://a.test'}]\npaths:\n  /x:\n    get: {summary: X}\n"
 priv const API_TWO: str = "openapi: 3.0.0\ninfo: {title: Api}\nservers: [{url: 'https://a.test'}]\npaths:\n  /x:\n    get: {summary: X, parameters: [{name: q, in: query}]}\n  /y:\n    get: {summary: Y}\n"
+
+test "a script that is typed runs, and one that git brings doesn't" {
+    provide { std.sys.MemFs } {
+        let s = App.start("/box")
+        tell(mut s, .Url("a.test/x"))
+        tell(mut s, .Name("Shop/A"))
+        for code in ["1", "12", "123"] {
+            s.before = transfuse.Code.of(code, "js", true)
+            s.dirty = true
+            tell(mut s, .Save)
+            assert s.may_run == .Some(true) && !s.new_script && s.carry.waits("/box", "Shop/A", s.request())
+        }
+        transfuse.save("/box", "Shop/A", transfuse.Request { url: "a.test/x", before: "evil" })?
+        s.look_again()
+        assert s.before.text == "evil" && s.may_run is .None && s.new_script
+        // Typing something else beside it doesn't allow it, and neither does typing in it.
+        tell(mut s, .Url("a.test/y"))
+        tell(mut s, .Save)
+        assert s.new_script
+        s.before = transfuse.Code.of("evil2", "js", true)
+        s.dirty = true
+        tell(mut s, .Save)
+        assert s.new_script && !s.carry.waits("/box", "Shop/A", s.request())
+        tell(mut s, .LetScripts(true))
+        assert s.may_run == .Some(true) && !s.new_script && s.carry.waits("/box", "Shop/A", s.request())
+    }
+}

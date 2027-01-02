@@ -1,0 +1,153 @@
+/// The window with git: what it shows, what a click does, and the whole way with a real repository.
+namespace transfuse.app
+
+priv fn git_id(key: str) -> ui.Id { pop_id("git").child("all").child(key) }
+priv fn Rig.line(mut r: Rig, key: str) -> bool needs { std.sys.Fs } { r.press(root_id().child("side").child("git").child(key)) }
+/// Presses a button at the end of the pop-up.
+priv fn Rig.end(mut r: Rig, key: str) -> bool needs { std.sys.Fs } { r.press(git_id("end").child(key)) }
+priv fn Rig.looked(mut r: Rig, said: transfuse.GitSaid) needs { std.sys.Fs } { r.s.git_done(transfuse.GitAsk { folder: r.s.folder.clone(), quiet: true }, said); r.w.invalidate(); r.frame() }
+priv fn Rig.did(mut r: Rig, said: transfuse.GitSaid) needs { std.sys.Fs } {
+    let ask = r.s.git.want.clone() ?? transfuse.GitAsk { op: "none" }
+    r.s.git.want = .None
+    r.s.git_done(ask, said)
+    r.w.invalidate()
+    r.frame()
+}
+priv fn known() -> transfuse.GitSaid { transfuse.GitSaid { kind: "ok", branch: "main", address: "a.test/x" } }
+
+test "the line about git shows only in a repository, and push asks what goes" {
+    provide { std.sys.MemFs } {
+        transfuse.save("/box", "Shop/A", transfuse.Request { url: "a.test/1" })?
+        transfuse.save("/box", "Shop/B", transfuse.Request { url: "a.test/2", headers: "Authorization: Bearer sk1234567890abcdef1234" })?
+        let r = rig()
+        assert r.w.rect_of(root_id().child("side").child("git")) is .None
+        r.looked(known())
+        assert r.w.rect_of(root_id().child("side").child("git").child("calm")) is .Some(_) && !r.line("push") && !r.line("pull")
+        r.looked(transfuse.GitSaid { dirty: [transfuse.GitFile { path: "Shop/A.http", how: "New" }, transfuse.GitFile { path: "Shop/B.http", how: "Changed" }], waiting: [transfuse.GitFile { path: "Shop/C.http", how: "New" }], behind: 1, ..known() })
+        assert r.line("push") && r.s.git.page == .Push && r.s.git.ticked() == ["Shop/A.http"]
+        // There is no message yet.
+        assert !r.end("push") && r.s.git.want is .None
+        assert r.press(git_id("files").index(0).child("box").child("tick"))
+        assert r.s.git.ticked().is_empty()
+        assert r.press(git_id("files").index(0).child("box").child("tick"))
+        assert r.press(git_id("say").child("message"))
+        r.type_text("Add A")
+        // Keys of the window don't work behind it, and the title bar takes no click.
+        assert r.s.git.message == "Add A" && on_bar(r.s, 600.0, 10.0, 1180.0)
+        // The password goes to a private file, and then the request is ticked.
+        assert r.press(git_id("files").index(1).child("private"))
+        assert r.s.git.ticked().len() == 2 && !(transfuse.read_text("/box/Shop/B.http") ?? "").contains("sk1234") && (transfuse.read_text("/box/Shop/.variables.secrets") ?? "").contains("sk1234")
+        assert r.end("push") && r.s.git.page == .Busy
+        let .Some(ask) = r.s.git.want else { assert false; return }
+        assert ask.op == "commit" && ask.message == "Add A" && ask.files.len() == 2
+        r.did(transfuse.GitSaid { ahead: 1, ..known() })
+        assert r.s.git.want is .Some(next) && next.op == "fetch"
+        r.did(transfuse.GitSaid { ahead: 1, ..known() })
+        r.did(transfuse.GitSaid { ahead: 1, arrived: [transfuse.GitFile { path: "Shop/C.http", how: "New", by: "Ana" }], ..known() })
+        assert r.s.git.want is .Some(last) && last.op == "push" && r.s.git.page == .Busy
+        r.did(known())
+        assert r.s.git.page == .Arrived && r.end("ok") && r.s.git.page == .None
+    }
+}
+
+test "the user chooses between two versions, and sees why something failed" {
+    provide { std.sys.MemFs } {
+        transfuse.save("/box", "A", transfuse.Request { url: "a.test/1" })?
+        let r = rig()
+        r.looked(transfuse.GitSaid { waiting: [transfuse.GitFile { path: "A.http" }], behind: 1, ..known() })
+        assert r.line("pull") && r.s.git.page == .Busy
+        // While files change, nothing stops it.
+        r.s.git.now = .Some(transfuse.GitAsk { op: "merge" })
+        r.does(.Key { key: .Escape, mods: ui.Mods {} })
+        assert r.s.git.page == .Busy && !r.s.git_can_stop()
+        r.did(known())
+        r.did(transfuse.GitSaid { kind: "clash", clash: [transfuse.GitFile { path: "A.http", by: "Ana" }, transfuse.GitFile { path: "B.http" }], behind: 1, ..known() })
+        assert r.s.git.page == .Clash && !r.end("on")
+        assert r.press(git_id("files").index(0).child("mine")) && !r.s.git.chosen() && r.press(git_id("files").index(1).child("mine")) && r.press(git_id("files").index(1).child("theirs")) && r.s.git.chosen()
+        assert r.end("on") && r.s.git.want is .Some(ask) && ask.op == "merge" && ask.mine == ["A.http"] && ask.theirs == ["B.http"] && !r.s.git.push
+        r.did(transfuse.GitSaid { kind: "trouble", trouble: "x", detail: "fatal: no", signin: true, ..known() })
+        assert r.s.git.page == .Failed && r.press(git_id("end").child("help").child("go")) && r.s.git.web is .Some(_)
+        assert r.end("again") && r.s.git.want is .Some(ask) && ask.op == "fetch"
+        r.s.git.now = .None
+        assert r.end("stop") && r.s.git.stop && r.s.git.want is .None && r.s.git.page == .None
+        // Git is there but can't be used in this folder.
+        r.looked(transfuse.GitSaid { kind: "trouble", trouble: "No" })
+        assert !r.line("connect") && r.w.rect_of(root_id().child("side").child("stuck")) is .Some(_)
+    }
+}
+
+test "a script that arrives waits until it is read" {
+    provide { std.sys.MemFs } {
+        transfuse.save("/box", "Shop/A", transfuse.Request { url: "a.test/1", before: "1" })?
+        assert transfuse.let_run("/box", "Shop", .Some(true))
+        let r = rig()
+        for again in [false, true] {
+            tell(mut r.s, .Git(.Pull))
+            r.did(known())
+            transfuse.save("/box", "Shop/A", transfuse.Request { url: "a.test/1", after: if again { "3" } else { "2" } })?
+            r.did(transfuse.GitSaid { arrived: [transfuse.GitFile { path: "Shop/A.http", how: "Changed", by: "Tom" }], ..known() })
+            assert r.s.git.page == .Arrived && r.s.git.unread == ["Shop/A.http"] && r.s.git.roots == ["Shop"]
+            if again { assert r.end("let") && r.s.git.page == .None && r.s.may_run == .Some(true) && transfuse.may_run_these("/box", "Shop/A", r.s.request()) }
+            else { assert r.end("read") && r.s.name == "Shop/A" && r.s.ask == .After && r.s.may_run is .None && r.s.new_script }
+        }
+    }
+}
+
+/// Does what `main` does with git, without waiting for it in another process.
+priv fn Rig.work(mut r: Rig) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    while r.s.git.want.clone() is .Some(ask) { r.s.git.want = .None; r.s.git_done(ask, transfuse.git_step(ask)) }
+    r.w.invalidate()
+    r.frame()
+}
+
+test "connect, push, get them somewhere else and pull, in the window" {
+    provide { std.sys.Host } {
+        let .Some(git) = transfuse.find_git() else { return }
+        let room = (std.sys.Env.var("RUNNER_TEMP") ?? std.sys.Env.var("TMPDIR") ?? std.sys.Env.var("TEMP") ?? "/tmp").replace("\\", "/")
+        let at = "$room/transfuse-sync-${std.sys.Process.pid()}"
+        let _: Option<()> = try std.sys.Fs.remove_tree(at)
+        defer { let _: Option<()> = try std.sys.Fs.remove_tree(at) }
+        std.sys.Fs.make_dir_all("$at/me/Transfuse")?
+        let cmd = std.sys.argv_command([git.clone(), "init", "-q", "--bare", "$at/hub.git"])
+        let _ = std.sys.Process.run_status(cmd)?
+        transfuse.save("$at/me/Transfuse", "Shop/A", transfuse.Request { url: "a.test/1" })?
+        let r = Rig { s: App.start("$at/me/Transfuse"), w: ui.Scene.open<Msg>(2048, 1180.0, 740.0), sh: ui.FakeShell {} }
+        r.w.prefer(.Instant)
+        r.frame()
+        tell(mut r.s, .Settings)
+        r.group("Requests")
+        assert r.press(r.s.settings_id().child("git").child("control").child("connect")) && r.s.git.page == .Connect && !r.s.settings
+        r.w.invalidate()
+        r.frame()
+        assert r.press(git_id("where").child("address"))
+        r.type_text("$at/hub.git")
+        assert r.end("join")
+        r.work()
+        assert r.s.git.page == .Connect && r.s.git.checked == "empty" && r.end("join")
+        r.work()
+        assert r.s.git.page == .Push && r.s.git.message == "Add the requests" && r.s.git.said.dirty.len() == 2
+        for (k, v) in [("user.name", "Me"), ("user.email", "me@a.test"), ("commit.gpgsign", "false")] { let set = std.sys.argv_command([git.clone(), "config", k.clone(), v.clone()]); set.cwd = "$at/me/Transfuse"; let _ = std.sys.Process.run_status(set)? }
+        assert r.end("push")
+        r.work()
+        assert r.s.git.page == .None && r.s.trouble == "" && r.s.git.to_push() == 0 && r.s.git.said.ahead == 0
+        // The same address has something in it now, so it goes into a folder of its own.
+        tell(mut r.s, .Git(.Connect))
+        r.s.git.url = "$at/hub.git"
+        tell(mut r.s, .Git(.Join))
+        r.work()
+        assert r.s.git.checked == "full" && r.s.git.to.replace("\\", "/") == "$at/me/hub" && r.end("join")
+        r.work()
+        assert r.s.folder.replace("\\", "/") == "$at/me/hub" && r.s.saved.len() == 1 && r.s.saved[0].name == "Shop/A" && r.s.git.page == .None
+        // Someone else's change comes into the request that is open.
+        let first = App.start("$at/me/Transfuse")
+        first.git.said = known()
+        transfuse.save("$at/me/Transfuse", "Shop/A", transfuse.Request { url: "a.test/2" })?
+        let steps: Vec<transfuse.GitAsk> = [transfuse.GitAsk { op: "commit", folder: first.folder.clone(), message: "Two", files: ["Shop/A.http"] }, transfuse.GitAsk { op: "push", folder: first.folder.clone() }]
+        for ask in steps { assert transfuse.git_step(ask).kind == "ok" }
+        tell(mut r.s, .Open(0))
+        r.looked(transfuse.git_step(transfuse.GitAsk { op: "fetch", folder: r.s.folder.clone(), quiet: true }))
+        assert r.line("pull")
+        r.work()
+        assert r.s.url == "a.test/2" && r.s.git.page == .Arrived && r.s.git.came.len() == 1 && r.s.git.came[0].by == "Me"
+    }
+}

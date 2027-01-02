@@ -361,6 +361,7 @@ test "scripts are typed in their tab and run in the window" {
         transfuse.save(dir, "R/2", transfuse.Request { url: "127.0.0.1:8765/x" })?
         transfuse.save(dir, "R/3", transfuse.Request { url: "127.0.0.1:8765/x", before: "pm.execution.skipRequest(); nope()" })?
         transfuse.save(dir, "R/4", transfuse.Request { url: "127.0.0.1:8765/x" })?
+        let _ = transfuse.let_run(dir, "R", .Some(true))
         s = App.start(dir)
         s.carry.exe = .Some("build/transfuse")
         tell(mut s, .Run("R"))

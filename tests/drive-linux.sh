@@ -224,12 +224,12 @@ wait_for xdotool search --onlyvisible --name '^Transfuse$'
 win=$(xdotool search --onlyvisible --name '^Transfuse$' | head -1)
 xdotool windowactivate --sync "$win"; sleep .5
 key ctrl+comma; sleep .3; group 3
-click 942 539; dialog "$HOME/kept.zip" keep 'Save a backup'
+click 942 597; dialog "$HOME/kept.zip" keep 'Save a backup'
 wait_for test -s "$HOME/kept.zip" || fail 'saving a backup'
 sleep .4; shot kept
 rm "$box/Billing/Pay.http"
-click 856 530; dialog "$HOME/kept.zip" restore 'Choose a file'
-sleep .5; shot restore-ask; click 962 541
+click 856 588; dialog "$HOME/kept.zip" restore 'Choose a file'
+sleep .5; shot restore-ask; click 962 599
 wait_for test -f "$box/Billing/Pay.http" || fail 'restoring a backup'
 ls "$box"/*.zip || fail 'keeping what was there before restoring'
 sleep .4; shot restored
@@ -287,4 +287,14 @@ wait_for test -f "$HOME/team é/Dropped/Users.http" || fail 'importing a file th
 sleep .4; shot dropped; kill $files
 xdotool windowactivate --sync "$win"; xdotool key --clearmodifiers alt+F4
 wait_for closed || fail 'closing the last time'
+
+# The requests in git.
+old=$HOME width=1180 height=740
+git_open() { export HOME=$1; open_again; xdotool windowactivate --sync "$win"; }
+git_settings() { key ctrl+comma; }
+press_return() { key Return; }
+git_close() { close_it 'after using git'; }
+. "$here/drive-git.sh"
+use_git "$old/git one"
+get_git "$old/git two" "$old/git one"
 echo "RESULT everything worked"

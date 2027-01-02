@@ -135,4 +135,15 @@ echo "Window: $first, zoomed $zoomed, opened again $again, then $back. Kept: $(c
 # The Dock can change its size while the app starts, so the height can differ a little.
 near() { [ "${1% *}" = "${2% *}" ] && [ $((${1##* } - ${2##* })) -ge -12 ] && [ $((${1##* } - ${2##* })) -le 12 ]; }
 ! near "$first" "$zoomed" && near "$zoomed" "$again" && [ "$first" = "$back" ] || fail 'opening a zoomed window again'
+
+# The requests in git.
+old=$home
+say() { paste "$1"; }
+git_open() { home=$1; start 5; read -r left top width height <<< "$(place)"; }
+git_settings() { key 43 cmd; }
+press_return() { key $RETURN; }
+git_close() { quit 'after using git'; }
+. "$here/drive-git.sh"
+use_git "$old/git one"
+get_git "$old/git two" "$old/git one"
 echo "RESULT everything worked"

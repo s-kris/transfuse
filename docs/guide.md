@@ -185,7 +185,7 @@ These are in Settings too:
 
 ## Use another folder
 
-Requests are kept in `~/Transfuse` at first. To use another folder, such as one that you sync or share with git:
+Requests are kept in `~/Transfuse` at first. To use another folder, such as one that you sync:
 
 1. Open Settings and click Requests.
 2. Beside Saved requests, click Use another and choose the folder.
@@ -202,6 +202,64 @@ The app shows the requests in that folder from then on. AI tools and `transfuse 
 The folder has to be one for requests, so the app refuses your whole home folder.
 
 If the folder is gone when the app starts, for example because a disk isn't connected, the app says so and shows `~/Transfuse`.
+
+## Share requests with git
+
+Transfuse can push your requests to a git repository and pull what others changed. It works with GitHub, GitLab and every other git server. It uses the git that is on your computer, and the way you already sign in there.
+
+### Connect your requests
+
+1. Make an empty repository, for example on GitHub.
+2. Open Settings, click Requests, and click Connect beside Git.
+3. Paste the address of the repository and click Continue. If it is empty, click Connect.
+4. Look at what goes there, type a message and click Push.
+
+To get the requests of your team, paste the address of their repository instead. They go into a new folder, and the app opens it. Your own requests stay where they are. To go back to them, [use the other folder](#use-another-folder).
+
+If your folder is in a repository already, there is nothing to connect.
+
+### Pull and push
+
+A line above History shows the branch and what is waiting. You only see it if your folder is in a repository.
+
+- **Pull 2** brings in two files that others changed. Then the app shows what came and who changed it.
+- **Push 3** shows the three files that you changed. Untick what should stay with you, say what changed and click Push. If changes from others are waiting, the app pulls them first.
+- **Up to date** means that nothing is waiting.
+
+The app looks for changes from others when it starts, and when you come back to its window after five minutes or more.
+
+- **What goes along:** requests, environments and variables, scripts, the order of the list, and lists of the Runner. Other files in the folder stay as they are.
+- **What never goes:** the history, cookies, tokens, [private values](#passwords-and-tokens-in-an-import) and your settings.
+- **Typed passwords and tokens:** a file that has one starts without a tick. Click Keep it private to move the value to a private file. You can still tick the file as it is.
+- **Changes that wait for Save:** if you [save by hand](#save-by-hand), only what you saved goes.
+
+### When two people change the same request
+
+Changes to different lines fit together by themselves. If you both changed the same lines, the app asks. Your files stay as they are until you have chosen.
+
+1. Choose Keep mine or Use theirs for each request.
+2. Click Continue.
+
+If you pushed, the push goes on after that. Not now leaves everything as it is, and you can pull again later.
+
+### Scripts that others changed
+
+A script that comes with a pull is off until you have read it, also in a collection where you turned scripts on. The app says which one changed. Click Read the script, and then Turn on in the Scripts tab. See [Scripts from someone else](#scripts-from-someone-else).
+
+### Sign-in for git
+
+Transfuse doesn't ask for a password and doesn't keep one. If `git push` works in a terminal, it works here too. If git can't sign in, set it up once:
+
+- **GitHub:** install the [GitHub CLI](https://cli.github.com), run `gh auth login`, and say yes when it asks about git.
+- **Windows:** Git for Windows opens your browser to sign in the first time.
+- **SSH:** use an address such as `git@github.com:you/requests.git`. Connect to the server once in a terminal first, so that your computer knows it. A key with a passphrase has to be in the SSH agent.
+
+### What it doesn't do
+
+- It doesn't make or switch branches, open pull requests or show the history. Use your git program for that. Transfuse follows the branch that is checked out.
+- If a merge or a rebase isn't finished, finish it in your git program first.
+- If you and someone else changed the same file, and it isn't a request, the app doesn't pull. Your git program can.
+- It needs git 2.26 or newer. The Flatpak and the snap can't use the git on your computer, so get the `.deb` or the AppImage for this.
 
 ### When another program changes a file
 
@@ -244,7 +302,7 @@ The page only lists what there is to share, with how many:
 
 When you import a file that has any of the last five, Transfuse adds the requests first and then asks about each of the others. Only add them if you know who made the file. Cookies and certificates are only taken for the hosts of the requests in it.
 
-To work on the same requests as a team, [use a folder that you share with git](#use-another-folder).
+To work on the same requests as a team, [share them with git](#share-requests-with-git).
 
 ## Back up and restore
 
@@ -570,7 +628,9 @@ The Console tab beside the reply lists every request you have sent since you ope
 
 ### Scripts from someone else
 
-Scripts that come with an import, or with a folder from git, are off until you turn them on. Read them in the Scripts tab, then click Turn on there. That is for the whole collection, and only on your computer. Turn off stops them again. If you write the first script of a collection yourself, it is on right away.
+Scripts that come with an import, or with a folder from git, are off until you turn them on. Read them in the Scripts tab, then click Turn on there. That is for all scripts that the collection has now, and only on your computer. Turn off stops them again. If you write the first script of a collection yourself, it is on right away.
+
+If a script changes outside the app, for example with `git pull` or in an editor, it is off again until you click Turn on. The other scripts of the collection stay on. What you type in the Scripts tab stays on.
 
 A script can read the values of the request, its folders and its environment, such as a password. It can put them into the request, or send them anywhere with `pm.sendRequest`. That is why you should read it first. These limits are always there:
 
@@ -1087,7 +1147,7 @@ The code of both sides is in [src/update.blood](../src/update.blood) and [update
 
 ## Good to know
 
-- **No tracking.** The app goes online only for requests that you or your AI tools send, for the sign-ins you set up, for a daily [update check](#updates) that you can turn off, and for a new version when you click Update. The daily check reports how many requests were sent, and nothing about them. You can turn off that report by itself.
+- **No tracking.** The app goes online only for requests that you or your AI tools send, for the sign-ins you set up, for [git](#share-requests-with-git) if your folder is in a repository, for a daily [update check](#updates) that you can turn off, and for a new version when you click Update. The daily check reports how many requests were sent, and nothing about them. You can turn off that report by itself.
 - Files in `~/Transfuse` are plain text. A token in a header or an environment is stored as you typed it, and so are the [private values](#passwords-and-tokens-in-an-import) of an import, [cookies](#cookies), the password of a [proxy](#proxy) and the passphrase of a [client certificate](#client-certificates).
 - An address without `http://` or `https://` uses `https`, or `http` for this Mac.
 - A body without a `Content-Type` header is sent as JSON if it starts with `{` or `[`, and as plain text otherwise.
@@ -1095,7 +1155,7 @@ The code of both sides is in [src/update.blood](../src/update.blood) and [update
 - Copy as curl leaves out the cookies and the proxy.
 - A reply can be up to 256 MB. Text can be in UTF-8 or in the encoding that the server names, such as `windows-1256`. Replies that aren't text are only shown as [bytes](#look-at-a-reply-in-another-way). To open one in another app, click Save beside Copy and choose where to keep it. Save writes exactly what the server sent, also for JSON that the window lays out.
 - A request body that you type can be up to 9 MB. Files can be larger.
-- It has no sync. To give requests to someone else, [share them as a file](#share-requests).
+- It has no sync of its own. Use [git](#share-requests-with-git) to work on the same requests as a team, or [share them as a file](#share-requests).
 
 ## How it is made
 

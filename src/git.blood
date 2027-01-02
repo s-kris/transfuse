@@ -1,0 +1,635 @@
+/// Shares the folder with the requests through git, with the git that is on the computer.
+/// Each step is one run of this program (`transfuse git-step`), so the window goes on working and a step can be stopped.
+namespace transfuse
+
+/// One step. `op` is `look`, `fetch`, `commit`, `merge`, `push`, `check`, `link` or `clone`.
+@derive(std.Json, Eq)
+pub struct GitAsk {
+    op: str = "look"
+    folder: str = ""
+    /// Nobody waits for it, so it must not open a window to sign in.
+    quiet: bool = false
+    message: str = ""
+    /// The files to commit, and the ones where the user has chosen a version. Their paths start at `folder`.
+    files: Vec<str> = []
+    mine: Vec<str> = []
+    theirs: Vec<str> = []
+    url: str = ""
+    to: str = ""
+}
+
+/// `how` is `New`, `Changed` or `Deleted`, and `by` is who did that, if it was someone else.
+@derive(std.Json, Eq)
+pub struct GitFile { path: str, how: str = "", by: str = "" }
+
+/// How a step went, and how the folder is after it.
+/// `kind` is `off` if the folder isn't in a repository, `nogit`, `ok`, `clash`, `trouble`, or `empty` and `full` for a `check`.
+@derive(std.Json, Eq)
+pub struct GitSaid {
+    kind: str = "off"
+    branch: str = ""
+    /// The repository as people write it, such as `github.com/acme/shop-api`, or nothing if the branch has none.
+    address: str = ""
+    /// Why nothing can be pulled or pushed here.
+    stuck: str = ""
+    /// What was changed here, what was committed but not pushed, and in how many commits.
+    dirty: Vec<GitFile> = []
+    ready: Vec<GitFile> = []
+    ahead: u64 = 0
+    /// What others have pushed. `behind` also counts commits with nothing for this app.
+    waiting: Vec<GitFile> = []
+    behind: u64 = 0
+    /// What this step has brought, and what both sides have changed.
+    arrived: Vec<GitFile> = []
+    clash: Vec<GitFile> = []
+    /// What went wrong, what git said about it, and whether it is the sign-in.
+    trouble: str = ""
+    detail: str = ""
+    signin: bool = false
+    /// Someone else pushed between the last `fetch` and this `push`.
+    late: bool = false
+}
+
+priv struct GitStop { why: str, detail: str = "", signin: bool = false, late: bool = false }
+
+/// The git to use, and the repository that the folder is in. `prefix` is the folder in it, such as `api/`, or nothing.
+priv struct Git {
+    exe: str, env: Vec<str>, at: str
+    dir: str = "", prefix: str = "", head: str = "", branch: str = ""
+    remote: str = "", goal: str = "", tracked: bool = false, up: str = ""
+}
+
+priv const GIT_INDEX: str = "transfuse-index"
+/// A fetch that nobody waits for gives up after a minute. A sign-in in the browser can take longer.
+priv const QUIET_S: u64 = 60
+priv const NET_S: u64 = 600
+priv const NO_BLOB: str = "0000000000000000000000000000000000000000"
+
+/// The folder with the repository that `folder` is in. A home folder that is one, for someone's settings, doesn't count.
+/// This starts no program, so it costs nothing to people without a repository.
+pub fn repo_of(folder: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let home = (std.sys.home_dir() ?? "").replace("\\", "/")
+    let at = folder.replace("\\", "/")
+    while true {
+        if at != home && (std.sys.Fs.exists("$at/.git") catch { _ => false }) { return .Some(at) }
+        let up = split_name(at).0
+        if up.is_empty() || up == at { return .None }
+        at = up
+    }
+    .None
+}
+
+/// Where git is. On a Mac without the developer tools, `/usr/bin/git` only asks to install them, so that one is never started.
+pub fn find_git() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let places: Vec<str> = match std.os.target() {
+        .MacOs => ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git", "/var/db/xcode_select_link/usr/bin/git"]
+        .Windows => ["${std.sys.Env.var("ProgramFiles") ?? "C:\\Program Files"}\\Git\\cmd\\git.exe", "${std.sys.Env.var("ProgramFiles(x86)") ?? "C:\\Program Files (x86)"}\\Git\\cmd\\git.exe", "${std.sys.Env.var("LOCALAPPDATA") ?? "C:"}\\Programs\\Git\\cmd\\git.exe"]
+        _ => []
+    }
+    for path in places { if std.sys.Fs.exists(path) catch { _ => false } { return .Some(path.clone()) } }
+    if MAC { .None } else { std.sys.which("git", .BinaryOnly) }
+}
+
+/// What git gets to see of this program's environment.
+priv fn git_env(quiet: bool) -> Vec<str> needs { std.sys.Env } {
+    let new: Vec<(str, str)> = [("GIT_TERMINAL_PROMPT", "0"), ("LC_ALL", "C.UTF-8"), ("LANGUAGE", "en")]
+    if quiet { new.push(("GCM_INTERACTIVE", "0")); new.push(("SSH_ASKPASS_REQUIRE", "never")) }
+    // An app on a Mac doesn't get the PATH of the terminal, and a sign-in helper can be in these.
+    if MAC { new.push(("PATH", "${std.sys.Env.var("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin"}:/opt/homebrew/bin:/usr/local/bin")) }
+    let out: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        let skip = k == "GIT_DIR" || k == "GIT_WORK_TREE" || k == "GIT_INDEX_FILE" || k == "GIT_PREFIX"
+        for (name, _) in new { if name == k { skip = true } }
+        if !skip && !k.is_empty() { out.push("$k=$v") }
+    }
+    for (k, v) in new { out.push("$k=$v") }
+    out
+}
+
+/// Runs git. `input` is what it reads, and `own` uses an index of this app, so the user's own isn't touched.
+priv fn Git.run(g: Git, words: Vec<str>, input: str = "", own: bool = false, limit_s: u64 = 0, out_to: str = "") -> std.sys.Output needs { std.sys.Process } fails { GitStop } {
+    let all: Vec<str> = [g.exe.clone(), "--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=false"]
+    if limit_s == QUIET_S { all.push("-c"); all.push("credential.interactive=false") }
+    for w in words { all.push(w.clone()) }
+    let cmd = std.sys.argv_command(all)
+    cmd.cwd = g.at.clone()
+    let env = g.env.clone()
+    if own { env.push("GIT_INDEX_FILE=${g.dir}/$GIT_INDEX") }
+    cmd.env = .Some(env)
+    cmd.timeout_ns = limit_s * 1_000_000_000
+    let started: Option<std.sys.IoChild> = try std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: if out_to.is_empty() { .Capture } else { .File { path: out_to.clone(), append: false } }, stderr: .Capture, own_group: false, reset_sigpipe: true
+    })
+    let .Some(child) = move started else { fail GitStop { why: "Git couldn't start." } }
+    if !input.is_empty() {
+        let _: Option<()> = try child.write_all(std.bytes.of_str(input))
+        child.close_stdin()
+    }
+    let done: Option<std.sys.Output> = try std.sys.IoChild.close(move child)
+    let .Some(out) = done else { fail GitStop { why: if limit_s > 0 { "The repository didn't answer in time." } else { "Git stopped before it was done." } } }
+    if out.timed_out { fail GitStop { why: "The repository didn't answer in time." } }
+    out
+}
+
+/// The same for a command that has to work.
+priv fn Git.must(g: Git, words: Vec<str>, input: str = "", own: bool = false, limit_s: u64 = 0, out_to: str = "") -> str needs { std.sys.Process } fails { GitStop } {
+    let out = g.run(words, input, own, limit_s, out_to)?
+    if out.status != (.Code { code: 0 }) { fail stop_for(if out.stderr.trim().is_empty() { out.stdout } else { out.stderr }) }
+    out.stdout
+}
+
+/// What it says in one line, or nothing if it doesn't know.
+priv fn Git.ask(g: Git, words: Vec<str>) -> str needs { std.sys.Process } {
+    let out: Option<std.sys.Output> = try g.run(words)
+    if out is .Some(out) && out.status == (.Code { code: 0 }) { out.stdout.trim().clone() } else { "" }
+}
+
+/// Paths for a command that reads them, with a zero after each.
+priv fn zeros(paths: Vec<str>) -> str { let out = ""; for p in paths { out.push(p); out.push("\0") }; out }
+
+priv fn on_paths(words: Vec<str>) -> Vec<str> { let out = words.clone(); out.push("--pathspec-from-file=-"); out.push("--pathspec-file-nul"); out }
+
+/// What is between the zeros.
+priv fn parts_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in text.split("\0") { if !p.is_empty() { out.push(p.clone()) } }
+    out
+}
+
+/// Says in plain words what went wrong.
+priv fn stop_for(said: str) -> GitStop {
+    let detail = without_sign_in(said).trim().clone()
+    let t = low(detail)
+    if has_any(t, ["host key verification failed", "authentication failed", "permission denied (", "could not read username", "could not read password", "repository not found", "returned error: 401", "returned error: 403", "access denied", "invalid username", "terminal prompts disabled", "does not appear to be a git repository", "could not be found or you don't have permission"]) {
+        return GitStop { why: "Git couldn't sign in", detail, signin: true }
+    }
+    let why = if has_any(t, ["could not resolve host", "failed to connect", "couldn't connect", "connection timed out", "connection refused", "network is unreachable", "operation timed out", "no route to host", "could not resolve hostname"]) { "The repository can't be reached. Check your connection." }
+        else if has_any(t, ["please tell me who you are", "unable to auto-detect email", "empty ident name", "no email was given", "no name was given"]) { "Git doesn't know your name yet. Set it once in a terminal: git config --global user.name \"Your Name\" and git config --global user.email you@example.com" }
+        else if has_any(t, ["protected branch", "gh006", "gh013", "pre-receive hook declined"]) { "The repository doesn't accept changes to this branch. Push to another branch with your git program." }
+        else if has_any(t, [".lock': file exists", ".lock\": file exists", "another git process"]) { "Another git program is at work in this folder. Try again when it is done." }
+        else if has_any(t, ["dubious ownership"]) { "This folder belongs to another user, so git doesn't work in it." }
+        else if has_any(t, ["usage: git", "unknown option"]) { "This git is too old. Transfuse needs version 2.26 or newer." }
+        else { "Git couldn't do this." }
+    GitStop { why, detail, late: has_any(t, ["[rejected]", "fetch first", "non-fast-forward", "cannot lock ref"]) }
+}
+
+priv fn has_any(text: str, words: [str]) -> bool { for w in words { if text.contains(w) { return true } }; false }
+
+/// The text without the name and the password that an address in it can have.
+fn without_sign_in(text: str) -> str {
+    let out = ""
+    let from_: u64 = 0
+    while true {
+        let at: Option<u64> = try text.find_from("://", from_)
+        let .Some(i) = at else { break }
+        let end = i + 3
+        let sign: Option<u64> = .None
+        while end < text.len() && !"/ '\"\n\r\t".contains(text[end..end + 1]) { if text.byte(end) == 64 { sign = .Some(end) }; end += 1; while end < text.len() && text.byte(end) >= 128 && text.byte(end) < 192 { end += 1 } }
+        out.push(text[from_..i + 3])
+        from_ = if sign is .Some(k) { k + 1 } else { i + 3 }
+    }
+    out.push(text[from_..text.len()])
+    out
+}
+
+/// `github.com/acme/shop-api` for the address of a repository, in any of the ways that git knows.
+pub fn short_address(url: str) -> str {
+    let out = without_sign_in(url.trim()).replace("\\", "/")
+    let scheme: Option<u64> = try out.find("://")
+    let user: Option<u64> = try out.find("@")
+    if scheme is .Some(i) { out = out[i + 3..out.len()].clone() }
+    else if user is .Some(i) { if !out[0..i].contains("/") { out = out[i + 1..out.len()].clone().replace(":", "/") } }
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    if out.ends_with(".git") { out = out[0..out.len() - 4].clone() }
+    out
+}
+
+/// What a repository should be asked for when this was typed. `github.com/acme/x` is from the address bar of a browser.
+pub fn full_address(typed: str) -> str {
+    let url = typed.trim().clone()
+    if url.is_empty() || url.contains("://") || url.contains("@") || url.starts_with("/") || url.starts_with(".") || url.starts_with("~") || url.contains("\\") || url.contains(":") { return url }
+    let host = url[0..(url.find("/") ?? 0)].clone()
+    if host.contains(".") { "https://$url" } else { url }
+}
+
+/// Whether others should get this file of the folder. Only what belongs to the requests goes, and never what is private.
+pub fn is_shared(path: str) -> bool {
+    let (dir, name) = split_name(path)
+    if dir.starts_with(".") || dir.contains("/.") { return false }
+    if name.starts_with(".") { return is_one(name, [ORDER_FILE, ".before.js", ".after.js", MADE_FILE, ".gitignore", ".gitattributes"]) }
+    name.ends_with(".http") || name.ends_with(".env") || name.ends_with(RUN_LIST)
+}
+priv fn is_one(text: str, of: [str]) -> bool { for x in of { if text == x { return true } }; false }
+priv const ORDER_FILE: str = ".order"
+
+/// Whether this file is for one computer only, such as the cookies and the scripts that may run. Someone could still have pushed one.
+fn is_personal(path: str) -> bool {
+    let (dir, name) = split_name(path)
+    if name.starts_with(".") && name.contains(PRIVATE_END) || name == ".sign-in" { return true }
+    let first = if dir.is_empty() { name } else { path[0..(path.find("/") ?? path.len())].clone() }
+    for line in IGNORED { if line.starts_with("/.") && first.starts_with(line[1..].clone().replace("*", "")) { return true } }
+    false
+}
+priv const PRIVATE_END: str = ".secrets"
+
+/// Does one step. Everything else about git is behind this.
+pub fn git_step(ask: GitAsk) -> GitSaid needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let .Some(exe) = find_git() else { return GitSaid { kind: "nogit" } }
+    let g = Git { exe, env: git_env(ask.quiet), at: ask.folder.clone() }
+    let out = GitSaid {}
+    match try g.step(ask) {
+        .Ok(said) => return said
+        .Err(stop) => out = GitSaid { kind: "trouble", trouble: stop.why, detail: stop.detail, signin: stop.signin, late: stop.late }
+    }
+    // The window still has to show how things are.
+    if ask.op != "check" && ask.op != "clone" && ask.op != "look" {
+        let now: Option<GitSaid> = try g.look()
+        if now is .Some(now) { out = GitSaid { kind: out.kind, trouble: out.trouble, detail: out.detail, signin: out.signin, late: out.late, ..now } }
+    }
+    out
+}
+
+priv fn Git.step(g: Git, ask: GitAsk) -> GitSaid needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { GitStop } {
+    let net = if ask.quiet { QUIET_S } else { NET_S }
+    if ask.op == "check" {
+        // Not in the folder, where a repository could have settings of its own for this address.
+        let out = Git { at: std.sys.home_dir() ?? g.at, ..g.clone() }.must(["ls-remote", "-q", "--", ask.url.clone()], "", false, net)?
+        return GitSaid { kind: if out.trim().is_empty() { "empty" } else { "full" }, address: short_address(ask.url) }
+    }
+    if ask.op == "clone" { return g.fetch_all(ask, net)? }
+    if ask.op == "link" { g.link(ask)? }
+    if repo_of(ask.folder) is .None { return GitSaid {} }
+    let now = g.open()?
+    if ask.op == "look" || ask.op == "link" { return now.look()? }
+    let first = now.look()?
+    if !first.stuck.is_empty() { fail GitStop { why: first.stuck } }
+    if ask.op == "fetch" { let _ = now.must(["fetch", "-q", now.remote.clone()], "", false, net)? }
+    if ask.op == "commit" { now.commit(ask, first)? }
+    if ask.op == "push" {
+        let words: Vec<str> = ["push", "-q"]
+        if !now.tracked { words.push("-u") }
+        words.push(now.remote.clone())
+        words.push("HEAD:refs/heads/${now.goal}")
+        let _ = now.must(words, "", false, net)?
+    }
+    if ask.op == "merge" {
+        let (arrived, clash) = now.merge(ask, first)?
+        let after = g.open()?.look()?
+        return GitSaid { kind: if clash.is_empty() { "ok" } else { "clash" }, arrived, clash, ..after }
+    }
+    g.open()?.look()?
+}
+
+/// Learns about the repository.
+priv fn Git.open(g: Git) -> Git needs { std.sys.Fs, std.sys.Process } fails { GitStop } {
+    let lines = g.must(["rev-parse", "--show-toplevel", "--absolute-git-dir", "--show-prefix"])?.lines()
+    let out = g.clone()
+    if lines.len() < 2 { fail GitStop { why: "Git can't read this repository." } }
+    out.at = lines[0].clone()
+    out.dir = lines[1].clone()
+    out.prefix = if lines.len() > 2 { lines[2].clone() } else { "" }
+    out.head = g.ask(["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+    let branch = g.ask(["symbolic-ref", "-q", "HEAD"])
+    if branch.starts_with("refs/heads/") { out.branch = branch[11..branch.len()].clone() }
+    let remotes = g.ask(["remote"]).lines()
+    let follows = g.ask(["config", "--get", "branch.${out.branch}.remote"])
+    let goal = g.ask(["config", "--get", "branch.${out.branch}.merge"])
+    if !follows.is_empty() && remotes.contains(follows) && goal.starts_with("refs/heads/") { out.remote = follows; out.goal = goal[11..goal.len()].clone(); out.tracked = true }
+    else { out.remote = if remotes.contains("origin") { "origin" } else if remotes.len() == 1 { remotes[0].clone() } else { "" }; out.goal = out.branch.clone() }
+    if !out.remote.is_empty() && !out.goal.is_empty() { out.up = g.ask(["rev-parse", "--verify", "-q", "refs/remotes/${out.remote}/${out.goal}^{commit}"]) }
+    out
+}
+
+/// Why nothing can be done here now, or nothing.
+priv fn Git.stuck(g: Git) -> str needs { std.sys.Fs } {
+    for (file, what) in [("MERGE_HEAD", "A merge isn't finished"), ("rebase-merge", "A rebase isn't finished"), ("rebase-apply", "A rebase isn't finished"), ("CHERRY_PICK_HEAD", "A cherry-pick isn't finished"), ("REVERT_HEAD", "A revert isn't finished")] {
+        if std.sys.Fs.exists("${g.dir}/$file") catch { _ => false } { return "$what. Finish it with your git program." }
+    }
+    if g.branch.is_empty() { return "No branch is checked out. Choose one with your git program." }
+    if g.remote.is_empty() { return "This repository isn't connected to a server yet." }
+    ""
+}
+
+/// The path in the folder for one in the repository, if it is in there.
+priv fn Git.inside(g: Git, path: str) -> Option<str> { if path.starts_with(g.prefix) { .Some(path[g.prefix.len()..path.len()].clone()) } else { .None } }
+
+/// Keeps the ones that others should get, as paths in the folder.
+priv fn Git.only_shared(g: Git, all: Vec<GitFile>) -> Vec<GitFile> {
+    let out: Vec<GitFile> = []
+    for f in all { if g.inside(f.path) is .Some(path) { if is_shared(path) { out.push(GitFile { path, how: f.how.clone(), by: f.by.clone() }) } } }
+    out
+}
+
+/// What isn't committed. The paths start at the top of the repository.
+priv fn Git.dirty(g: Git, whole: bool) -> Vec<GitFile> needs { std.sys.Process } fails { GitStop } {
+    let words: Vec<str> = ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all"]
+    if !whole && !g.prefix.is_empty() { words.push("--"); words.push(g.prefix.clone()) }
+    let out: Vec<GitFile> = []
+    for p in parts_of(g.must(words)?) {
+        let how = ""
+        let skip: u64 = 0
+        if p.starts_with("? ") { how = "New"; skip = 1 }
+        else if p.starts_with("u ") { how = "Clash"; skip = 10 }
+        else if p.starts_with("1 ") && p.len() > 4 {
+            let (x, y) = (p[2..3].clone(), p[3..4].clone())
+            // A file that is staged and then removed again was never there for anyone else.
+            if x == "A" && y == "D" { continue }
+            how = if x == "A" || y == "A" { "New" } else if y == "D" || (x == "D" && y == ".") { "Deleted" } else { "Changed" }
+            skip = 8
+        }
+        if skip == 0 { continue }
+        let i: u64 = 0
+        while i < p.len() && skip > 0 { if p.byte(i) == 32 { skip -= 1 }; i += 1 }
+        let path = p[i..p.len()].clone()
+        let again = false
+        for k in 0..out.len() { if out[k].path == path { out[k].how = "Changed"; again = true } }
+        if !again { out.push(GitFile { path, how }) }
+    }
+    out
+}
+
+/// What is different between two commits. The paths start at the top of the repository.
+priv fn Git.between(g: Git, a: str, b: str) -> Vec<GitFile> needs { std.sys.Process } fails { GitStop } {
+    let out: Vec<GitFile> = []
+    let parts = parts_of(g.must(["diff-tree", "-r", "-z", "--name-status", "--no-renames", a.clone(), b.clone()])?)
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let how = if parts[i].starts_with("A") { "New" } else if parts[i].starts_with("D") { "Deleted" } else { "Changed" }
+        out.push(GitFile { path: parts[i + 1].clone(), how })
+        i += 2
+    }
+    out
+}
+
+/// Who changed which file, the last one of each.
+priv fn Git.authors(g: Git, range: Vec<str>) -> Vec<(str, str)> needs { std.sys.Process } fails { GitStop } {
+    let words: Vec<str> = ["log", "-z", "--no-renames", "--name-only", "--format=%x01%an"]
+    for r in range { words.push(r.clone()) }
+    let out: Vec<(str, str)> = []
+    let who = ""
+    for p in parts_of(g.must(words)?) {
+        let p = p.clone()
+        // A line end is before the first path of each commit.
+        while p.starts_with("\n") { p = p[1..p.len()].clone() }
+        if p.starts_with("\u{1}") { who = p[1..p.len()].trim().clone(); continue }
+        let known = false
+        for (path, _) in out { if path == p { known = true } }
+        if !known && !p.is_empty() { out.push((p.clone(), who.clone())) }
+    }
+    out
+}
+
+/// The last commit that both sides have, or the tree of an empty one.
+priv fn Git.base(g: Git) -> str needs { std.sys.Process } fails { GitStop } {
+    let base = g.ask(["merge-base", g.head.clone(), g.up.clone()])
+    if base.is_empty() { g.must(["hash-object", "-w", "-t", "tree", "--stdin"])?.trim().clone() } else { base }
+}
+
+priv fn count_in(text: str) -> u64 { let n: Option<u64> = try text.parse_u64(); n ?? 0 }
+
+priv fn Git.look(g: Git) -> GitSaid needs { std.sys.Fs, std.sys.Process } fails { GitStop } {
+    if g.dir.is_empty() { return g.open()?.look()? }
+    let out = GitSaid { kind: "ok", branch: g.branch.clone(), stuck: g.stuck() }
+    if !g.remote.is_empty() { out.address = short_address(g.ask(["remote", "get-url", g.remote.clone()])) }
+    out.dirty = g.only_shared(g.dirty(false)?)
+    for f in out.dirty { if f.how == "Clash" && out.stuck.is_empty() { out.stuck = "A merge isn't finished. Finish it with your git program." } }
+    if !out.stuck.is_empty() || g.head.is_empty() { return out }
+    let new: Vec<str> = if g.up.is_empty() { [g.head.clone(), "--not", "--remotes=${g.remote}"] } else { ["${g.up}..${g.head}"] }
+    let count: Vec<str> = ["rev-list", "--count"]
+    for w in new { count.push(w.clone()) }
+    out.ahead = count_in(g.ask(count))
+    if out.ahead > 0 {
+        let ready: Vec<GitFile> = []
+        for (path, _) in g.authors(new)? { ready.push(GitFile { path: path.clone() }) }
+        for f in g.only_shared(ready) { let twice = false; for d in out.dirty { if d.path == f.path { twice = true } }; if !twice { out.ready.push(f.clone()) } }
+    }
+    if g.up.is_empty() || g.up == g.head { return out }
+    out.behind = count_in(g.ask(["rev-list", "--count", "${g.head}..${g.up}"]))
+    if out.behind > 0 { out.waiting = g.only_shared(g.between(g.base()?, g.up)?) }
+    out
+}
+
+priv fn Git.commit(g: Git, ask: GitAsk, now: GitSaid) needs { std.sys.Process } fails { GitStop } {
+    let (all, new): (Vec<str>, Vec<str>) = ([], [])
+    for f in now.dirty {
+        if !ask.files.contains(f.path) { continue }
+        all.push("${g.prefix}${f.path}")
+        if f.how == "New" { new.push("${g.prefix}${f.path}") }
+    }
+    if all.is_empty() { return }
+    // Only then does `--only` know them. What the user has staged of other files stays as it is.
+    if !new.is_empty() { let _ = g.must(on_paths(["add", "-N"]), zeros(new))? }
+    let _ = g.must(on_paths(["commit", "-q", "-m", ask.message.clone(), "--only"]), zeros(all))?
+}
+
+/// Brings in what others have pushed. It works everything out first, so if the user has to choose, no file has changed yet.
+/// Gives what came and what the user has to choose between.
+priv fn Git.merge(g: Git, ask: GitAsk, now: GitSaid) -> (Vec<GitFile>, Vec<GitFile>) needs { std.sys.Fs, std.sys.Process } fails { GitStop } {
+    if now.behind == 0 { return ([], []) }
+    if g.head.is_empty() { fail GitStop { why: "Push your requests first. Then the app can pull." } }
+    let base = g.base()?
+    let who = g.authors(["${g.head}..${g.up}"])?
+    let came = g.between(base, g.up)?
+    for i in 0..came.len() { for (path, by) in who { if path == came[i].path { came[i].by = by.clone() } } }
+    for f in came { if f.how != "Deleted" && g.inside(f.path) is .Some(path) && is_personal(path) { fail GitStop { why: "The repository has the file $path, which is only for one computer. Remove it from the repository first." } } }
+    // What is only on this computer and would be written over.
+    let over: Vec<str> = []
+    for d in g.dirty(true)? { for f in came { if f.path == d.path {
+        let ours = if g.inside(d.path) is .Some(path) { is_shared(path) } else { false }
+        if !ours { fail GitStop { why: "You and someone else changed ${d.path}. It isn't a request, so pull with your git program this time." } }
+        over.push(d.path.clone())
+    } } }
+    let (mine, theirs): (Vec<str>, Vec<str>) = ([], [])
+    for p in ask.mine { mine.push("${g.prefix}$p") }
+    for p in ask.theirs { theirs.push("${g.prefix}$p") }
+    let clash: Vec<str> = []
+    // First the commits, and then the files as they are now.
+    let goal = g.up.clone()
+    if g.ask(["merge-base", g.head.clone(), g.up.clone()]) != g.head {
+        let tree = g.mix(base, g.head, g.up, mine, theirs, mut clash)?
+        if clash.is_empty() { goal = g.must(["commit-tree", tree.clone(), "-p", g.head.clone(), "-p", g.up.clone(), "-m", "Merge branch '${g.goal}' of ${now.address}"])?.trim().clone() }
+    }
+    let (held, want) = ("", "")
+    if !over.is_empty() {
+        let _ = g.must(["read-tree", g.head.clone()], "", true)?
+        let _ = g.must(on_paths(["add", "-A"]), zeros(over), true)?
+        let tree = g.must(["write-tree"], "", true)?.trim().clone()
+        // It is only kept for a moment, so it needs no name of the user.
+        held = g.must(["-c", "user.name=Transfuse", "-c", "user.email=transfuse@localhost", "commit-tree", tree.clone(), "-p", g.head.clone(), "-m", "Before a pull"])?.trim().clone()
+        want = g.mix(base, held, g.up, mine, theirs, mut clash)?
+    }
+    if !clash.is_empty() {
+        let out: Vec<GitFile> = []
+        for path in clash { let by = ""; for (p, who) in who { if p == path { by = who.clone() } }; out.push(GitFile { path: g.inside(path) ?? path.clone(), by }) }
+        return ([], out)
+    }
+    if !held.is_empty() {
+        // If the computer stops now, this still has what was typed.
+        let _ = g.must(["update-ref", "refs/transfuse/$held", held.clone()])?
+        if (try g.put(g.head, over, false)) is .Err(why) { let _: Option<()> = try g.put(held, over, true); fail why }
+    }
+    match try g.must(["merge", "--ff-only", "-q", "--no-overwrite-ignore", goal.clone()]) {
+        .Ok(_) => {}
+        .Err(why) => { if !held.is_empty() { g.put(held, over, true)?; let _ = g.ask(["update-ref", "-d", "refs/transfuse/$held"]) }; fail why }
+    }
+    if !held.is_empty() {
+        if (try g.put(want, over, true)) is .Err(why) { fail GitStop { why: "Your changes couldn't be written back. They are in git as refs/transfuse/$held", detail: why.detail } }
+        let _ = g.ask(["update-ref", "-d", "refs/transfuse/$held"])
+    }
+    let out: Vec<GitFile> = []
+    for f in g.only_shared(came) { if !ask.mine.contains(f.path) { out.push(f.clone()) } }
+    (out, [])
+}
+
+/// Makes these files like they are in `from_`, and removes the ones that aren't there. `own` leaves the user's index as it is.
+priv fn Git.put(g: Git, from_: str, paths: Vec<str>, own: bool) needs { std.sys.Fs, std.sys.Process } fails { GitStop } {
+    let _ = g.must(["read-tree", from_.clone()], "", true)?
+    let there = parts_of(g.must(["ls-files", "-z"], "", true)?)
+    let (keep, gone): (Vec<str>, Vec<str>) = ([], [])
+    for p in paths { if there.contains(p) { keep.push(p.clone()) } else { gone.push(p.clone()) } }
+    if !own { let _ = g.must(on_paths(["reset", "-q", from_.clone()]), zeros(paths))? }
+    for p in gone { let path = "${g.at}/$p"; if std.sys.Fs.exists(path) catch { _ => false } { if (try std.sys.Fs.remove(path)) is .Err(_) { fail GitStop { why: "Could not change $p. Is it open in another program?" } } } }
+    if !keep.is_empty() { let _ = g.must(["checkout-index", "-f", "-q", "-z", "--stdin"], zeros(keep), true)? }
+}
+
+/// The tree with the changes of both sides since `base`. What both have changed on the same lines goes to `clash`, unless the user has chosen.
+priv fn Git.mix(g: Git, base: str, a: str, b: str, mine: Vec<str>, theirs: Vec<str>, mut clash: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { GitStop } {
+    let _: Option<()> = try std.sys.Fs.remove("${g.dir}/$GIT_INDEX")
+    let _ = g.must(["read-tree", "-i", "-m", "--aggressive", base.clone(), a.clone(), b.clone()], "", true)?
+    // Each has a mode, a blob, a side (1 is before, 2 is mine and 3 is theirs) and a path.
+    let paths: Vec<str> = []
+    let sides: Vec<Vec<str>> = []
+    for line in parts_of(g.must(["ls-files", "-u", "-z"], "", true)?) {
+        let tab = line.find("\t") ?? 0
+        if tab < 2 { continue }
+        let path = line[tab + 1..line.len()].clone()
+        if paths.is_empty() || paths[paths.len() - 1] != path { paths.push(path); sides.push(["", "", ""]) }
+        let side = count_in(line[tab - 1..tab].clone())
+        if side >= 1 && side <= 3 { sides[sides.len() - 1][side - 1] = line[0..tab - 2].clone() }
+    }
+    let fix = ""
+    for i in 0..paths.len() {
+        let path = paths[i].clone()
+        let ours = if g.inside(path) is .Some(p) { is_shared(p) } else { false }
+        if !ours { fail GitStop { why: "You and someone else changed $path. It isn't a request, so pull with your git program this time." } }
+        let pick: Option<str> = if mine.contains(path) { .Some(sides[i][1].clone()) } else if theirs.contains(path) { .Some(sides[i][2].clone()) } else { g.blend(sides[i], split_name(path).1 == ORDER_FILE)? }
+        let .Some(pick) = pick else { if !clash.contains(path) { clash.push(path) }; continue }
+        fix.push("0 $NO_BLOB\t$path\0")
+        if !pick.is_empty() { fix.push("$pick\t$path\0") }
+    }
+    if !clash.is_empty() { return "" }
+    if !fix.is_empty() { let _ = g.must(["update-index", "-z", "--index-info"], fix, true)? }
+    g.must(["write-tree"], "", true)?.trim().clone()
+}
+
+/// Both versions of a file in one, or nothing if they don't fit together. An order of requests can have the lines of both.
+priv fn Git.blend(g: Git, sides: Vec<str>, both: bool) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { GitStop } {
+    if sides[1].is_empty() || sides[2].is_empty() || (sides[0].is_empty() && !both) { return .None }
+    let files: Vec<str> = []
+    for i in 0..3u64 {
+        let file = "${g.dir}/transfuse-$i"
+        if sides[i].is_empty() { if (try std.sys.Fs.write(file, std.bytes.of_str(""))) is .Err(_) { fail GitStop { why: "Could not write to ${g.dir}" } } }
+        else { let _ = g.must(["cat-file", "blob", sides[i][7..sides[i].len()].clone()], "", false, 0, file)? }
+        files.push(file)
+    }
+    let words: Vec<str> = ["merge-file", "-q"]
+    if both { words.push("--union") }
+    for k in [1u64, 0, 2] { words.push(files[k].clone()) }
+    let done = g.run(words)?
+    let out: Option<str> = .None
+    if done.status == (.Code { code: 0 }) { out = .Some("${sides[1][0..6]} ${g.must(["hash-object", "-w", "--no-filters", files[1].clone()])?.trim()}") }
+    for f in files { let _: Option<()> = try std.sys.Fs.remove(f) }
+    out
+}
+
+/// Makes the folder a repository, if it isn't in one, and gives it the address to push to.
+priv fn Git.link(g: Git, ask: GitAsk) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { GitStop } {
+    if (try std.sys.Fs.make_dir_all(ask.folder)) is .Err(_) || !keep_ignored(ask.folder) { fail GitStop { why: "Could not write to ${ask.folder}" } }
+    if repo_of(ask.folder) is .None {
+        let _ = g.must(["init", "-q"])?
+        let _ = g.must(["symbolic-ref", "HEAD", "refs/heads/main"])?
+        let _ = g.must(["config", "core.autocrlf", "input"])?
+    }
+    let _ = g.must(["remote", "add", "origin", ask.url.clone()])?
+}
+
+/// Gets a whole repository into a new folder. It is only there once it is complete.
+priv fn Git.fetch_all(g: Git, ask: GitAsk, net: u64) -> GitSaid needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { GitStop } {
+    let (around, name) = split_name(ask.to.replace("\\", "/"))
+    if (std.sys.Fs.exists(ask.to) catch { _ => true }) { fail GitStop { why: "${ask.to} is there already. Choose another folder." } }
+    if (try std.sys.Fs.make_dir_all(around)) is .Err(_) { fail GitStop { why: "Could not write to $around" } }
+    let part = half_clone(ask.to)
+    forget_clone(ask.to)
+    let there = Git { at: around, ..g.clone() }
+    match try there.must(["clone", "-q", "-c", "core.autocrlf=input", "--", ask.url.clone(), part.clone()], "", false, net) {
+        .Ok(_) => {}
+        .Err(why) => { forget_clone(ask.to); fail why }
+    }
+    // Nobody else's proxy, cookies or permissions.
+    let now = Git { at: part.clone(), ..g.clone() }.open()?
+    for p in parts_of(now.must(["ls-files", "-z"])?) { if is_personal(p) { let _: Option<()> = try std.sys.Fs.remove("$part/$p") } }
+    if (try std.sys.Fs.rename(part, ask.to)) is .Err(_) { forget_clone(ask.to); fail GitStop { why: "Could not make ${ask.to}" } }
+    if name.is_empty() || !keep_ignored(ask.to) { fail GitStop { why: "Could not write to ${ask.to}" } }
+    Git { at: ask.to.clone(), ..g.clone() }.open()?.look()?
+}
+
+priv fn half_clone(to: str) -> str { let (around, name) = split_name(to.replace("\\", "/")); "$around/.$name.part" }
+
+/// Removes what is left of a clone that was stopped.
+pub fn forget_clone(to: str) needs { std.sys.Fs } { let _: Option<()> = try std.sys.Fs.remove_tree(half_clone(to)) }
+
+/// What comes after this step, or nothing at the end. `push` is whether the user wants to push and not only to pull.
+pub fn git_next(ask: GitAsk, said: GitSaid, push: bool, again: bool) -> Option<GitAsk> {
+    let op = if said.late && ask.op == "push" && !again { "fetch" }
+        else if said.kind != "ok" { return .None }
+        else if ask.op == "commit" { "fetch" }
+        else if ask.op == "fetch" && !ask.quiet { "merge" }
+        else if ask.op == "merge" && push && said.ahead > 0 { "push" }
+        else { return .None }
+    .Some(GitAsk { op, ..ask.clone() })
+}
+
+/// Whether this step talks to another computer. Only then can it be stopped, because nothing in the folder changes.
+pub fn git_waits(op: str) -> bool { is_one(op, ["fetch", "push", "check", "clone"]) }
+
+/// The program `transfuse git-step`: reads one step and writes how it went.
+pub fn serve_git() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut text)? > 0 {}
+    let ask: Option<GitAsk> = try std.json.decode_bytes<GitAsk>(text.view_of())
+    let said = if ask is .Some(ask) { git_step(ask) } else { GitSaid { kind: "trouble", trouble: "Git couldn't start." } }
+    std.sys.Stdio.write_out(std.bytes.of_str(std.json.encode(said)))?
+}
+
+/// A step that is going on.
+pub linear struct Errand { child: std.sys.IoChild, out: std.bytes.Bytes, ask: GitAsk }
+
+pub fn Errand.open(exe: str, ask: GitAsk) -> Option<Errand> needs { std.sys.Process } {
+    let started: Option<std.sys.IoChild> = try std.sys.spawn_io(std.sys.argv_command([exe.clone(), "git-step"]), std.sys.SpawnOptions {
+        // Without a terminal, ssh can't wait for an answer that nobody sees.
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, detached: !WINDOWS, reset_sigpipe: true
+    })
+    let .Some(child) = move started else { return .None }
+    let _: Option<()> = try child.write_all(std.bytes.of_str(std.json.encode(ask)))
+    child.close_stdin()
+    .Some(Errand { child: move child, out: std.bytes.Bytes.new(), ask: ask.clone() })
+}
+
+/// Says whether it is done.
+pub fn Errand.pump(mut e: Errand) -> bool {
+    while true {
+        let n: Option<u64> = try e.child.read_stdout_within(mut e.out, 0)
+        let .Some(n) = n else { return false }
+        if n == 0 { return true }
+    }
+    true
+}
+
+pub fn Errand.finish(move e: Errand) -> (GitAsk, GitSaid) needs { std.sys.Process } {
+    let Errand { child, out, ask } = move e
+    let _: Option<std.sys.Exit> = try std.sys.IoChild.close_exit(move child)
+    let said: Option<GitSaid> = try std.json.decode_bytes<GitSaid>(out.view_of())
+    (ask, said ?? GitSaid { kind: "trouble", trouble: "Git stopped before it was done." })
+}
+
+pub fn Errand.drop(move e: Errand) needs { std.sys.Process } { let Errand { child, .. } = move e; std.sys.IoChild.abort(move child) }
