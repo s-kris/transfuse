@@ -15,8 +15,11 @@ pub struct FieldMouse {
 pub fn FieldMouse.follow<M>(mut m: FieldMouse, mut w: ui.Scene<M>, clicks: u32, now_ns: u64) -> Option<ui.doc.Selection> {
     let id = w.eph.focus
     let held = !id.is_none() && w.eph.press == id
-    if !held { m.text.release(); m.serial = .None }
-    if id.is_none() || (!held && clicks == 0) { return .None }
+    // The mouse can move and let go in one turn, so the turn after a drag looks at it once more.
+    let last = !held && clicks == 0 && m.serial is .Some(_) && m.id == id
+    if !held { m.serial = .None }
+    if !held && !last { m.text.release() }
+    if id.is_none() || (!held && !last && clicks == 0) { return .None }
     // Where the letters are in the picture that the user sees.
     let .Some(route) = w.field_route(id) else { return .None }
     if !(route.kind is .SingleLine) { return .None }
@@ -30,7 +33,7 @@ pub fn FieldMouse.follow<M>(mut m: FieldMouse, mut w: ui.Scene<M>, clicks: u32, 
     let box = field.text_rect
     let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
     // A quick tap is over before this sees it. The press was somewhere else if the mouse isn't on the field.
-    if !held && (x < box.x || x > box.x + box.w || y < box.y || y > box.y + box.h) { return .None }
+    if !held && !last && (x < box.x || x > box.x + box.w || y < box.y || y > box.y + box.h) { return .None }
     let text = field_text(w, now)
     let at = letter_at(text, w.latch.routes().stops, route, x - box.x - field.slide_dx, field.line_w)
     let pressed = held && m.serial != .Some(w.eph.grip_serial)
@@ -40,7 +43,10 @@ pub fn FieldMouse.follow<M>(mut m: FieldMouse, mut w: ui.Scene<M>, clicks: u32, 
         if clicks > 0 { m.text.blur() }
         for i in 0..std.num.max(clicks, 1) { m.text.press(at, x, false, now_ns + i.to_u64()) }
         if held { m.serial = .Some(w.eph.grip_serial) } else { m.text.release() }
-    } else { m.text.drag(at) }
+    } else {
+        m.text.drag(at)
+        if last { m.text.release() }
+    }
     let s = m.text.selection
     let moved = if s.is_empty() { w.eph.caret_to(id, s.caret.to_u32()) } else { w.eph.select(id, s.anchor.to_u32(), s.caret.to_u32()) }
     if moved { .Some(s) } else { .None }
