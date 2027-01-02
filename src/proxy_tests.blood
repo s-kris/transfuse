@@ -9,11 +9,19 @@ test "a proxy is checked, kept and given to curl" {
             (" HTTPS://proxy.test:443/ ", "proxy = \"https://proxy.test:443\"\n")
             ("socks5://ann:p@w\"x@10.0.0.1:1080", "proxy = \"socks5://10.0.0.1:1080\"\nproxy-user = \"ann:p@w\\\"x\"\n")
             ("http://ann@[::1]:80", "proxy = \"http://[::1]:80\"\nproxy-user = \"ann:\"\n")
+            ("http://[2001:db8::1]:8080", "proxy = \"http://[2001:db8::1]:8080\"\n")
         ] {
             assert keep_proxy("/box", text) && proxy_trouble(text) is .None
             assert proxy_config("/box") == .Ok("$want$last")
         }
-        for text in ["ftp://a.test:1", "a.test", "http://a.test:", "a.test:0", "a.test:99999", "a.test:80x", "http://:80", "a.test:80/x", "a b:80", "::1:80", "http://a.test\nurl = x:80", "socks4://a:1"] {
+        for text in [
+            "ftp://a.test:1", "a.test", "http://a.test:", "a.test:0", "a.test:99999", "a.test:80x",
+            "http://:80", "a.test:80/x", "a b:80", "::1:80", "http://a.test\nurl = x:80", "socks4://a:1",
+            "http://proxy.test:8080/foo@evil.test:9090", "http://proxy.test:8080?x=@evil.test:9090",
+            "http://proxy.test:8080#x@evil.test:9090", "http://proxy.test:8080\\@evil.test:9090",
+            "http://@proxy.test:8080", "http://[]:8080", "http://[proxy.test]:8080",
+            "http://[a:b][c:d]:8080", "http://a[b]:8080", "http://[::1]"
+        ] {
             assert proxy_trouble(text) is .Some(_)
             assert keep_proxy("/box", text) && proxy_config("/box") is .Err(why) && why.starts_with("Not sent. The proxy in Settings")
         }

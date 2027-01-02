@@ -31,15 +31,44 @@ priv fn proxy_settings(text: str) -> Result<str, str> {
     if (try text.find("://")) is .Ok(i) { kind = low(text[0..i]); text = text[i + 3..text.len()].clone() }
     if kind != "http" && kind != "https" && kind != "socks5" && kind != "socks5h" { return .Err("It has to start with http://, https:// or socks5://.") }
     if text.ends_with("/") { text = text[0..text.len() - 1].clone() }
+    // The authority ends before any path, query, fragment or backslash, so `@` after them cannot turn a path into credentials.
+    let auth_end = text.len()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 47 || b == 63 || b == 35 || b == 92 { auth_end = i; break }
+    }
     // A password can have an `@` in it.
     let start: u64 = 0
     let colon: Option<u64> = .None
-    for i in 0..text.len() { if text.byte(i) == 64 { start = i + 1 } }
-    for i in start..text.len() { if text.byte(i) == 58 { colon = .Some(i) } }
+    for i in 0..auth_end { if text.byte(i) == 64 { start = i + 1 } }
+    if start == 1 { return .Err("Write it like http://proxy.example.com:8080.") }
     let place = text[start..text.len()].clone()
+    if place.contains("/") || place.contains("?") || place.contains("#") || place.contains("\\") { return .Err("Write it like http://proxy.example.com:8080.") }
+    for i in start..text.len() { if text.byte(i) == 58 { colon = .Some(i) } }
     let end = colon ?? text.len()
+    if place.starts_with("[") {
+        if (try place.find("]")) is .Ok(close) {
+            let close_at = start + close
+            if close_at + 1 == text.len() {
+                end = text.len()
+            } else if close_at + 1 < text.len() && text.byte(close_at + 1) == 58 {
+                end = close_at + 1
+            } else {
+                return .Err("Write it like http://proxy.example.com:8080.")
+            }
+        } else {
+            return .Err("Write it like http://proxy.example.com:8080.")
+        }
+    }
     let host = text[start..end].clone()
-    if host.is_empty() || place.contains("/") || place.contains("?") || place.contains("#") || place.contains("\\") || (host.contains(":") && !(host.starts_with("[") && host.ends_with("]"))) { return .Err("Write it like http://proxy.example.com:8080.") }
+    let bracketed = host.starts_with("[") && host.ends_with("]") && host.len() > 2
+    let bad_brackets = if bracketed {
+        let inner = host[1..host.len() - 1]
+        !inner.contains(":") || inner.contains("[") || inner.contains("]")
+    } else {
+        host.contains(":") || host.contains("[") || host.contains("]")
+    }
+    if host.is_empty() || bad_brackets { return .Err("Write it like http://proxy.example.com:8080.") }
     let port: Option<u64> = if end < text.len() { try std.num.parse_u64(text[end + 1..text.len()]) } else { .None }
     if !(port is .Some(n) && n > 0 && n < 65536) { return .Err("Add its port, like http://proxy.example.com:8080.") }
     let out = ""
