@@ -99,7 +99,7 @@ pub fn Carry.take(mut c: Carry, rules: Vec<Rule>, r: Reply) {
 /// The header's name in `header ETag`.
 priv fn header_of(from_: str) -> Option<str> {
     let t = from_.trim().clone()
-    if t.len() > 7 && same_name(t[0..7], "header ") { .Some(t[7..t.len()].trim().clone()) } else { .None }
+    if t.len() > 7 && starts_with_name(t, "header ") { .Some(t[7..t.len()].trim().clone()) } else { .None }
 }
 
 /// The value at a path such as `users[0].id`, as text.
@@ -175,4 +175,9 @@ priv fn for_paths(vars: Map<str, str>) -> Map<str, str> {
     let out = Map.new<str, str>()
     for name in vars.keys() { if vars.lookup(name) is .Some(value) && !value.starts_with(FROM_REPLY) { out.insert(name.clone(), value) } }
     out
+}
+
+test "header_of ignores non-ascii prefix straddling byte 7" {
+    assert header_of("headeré ETag") is .None
+    assert header_of("Header ETag") == .Some("ETag")
 }
