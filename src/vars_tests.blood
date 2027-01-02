@@ -21,6 +21,10 @@ test "values are filled in where they belong" {
         assert filled("/box", "x", "", Request { url: "{{empty}}" }).1 == .Some("empty")
         assert filled("/box", "x", "", Request { headers: "A: b\nB: {{off}}" }).1 == .Some("off")
         assert filled("/box", "x", "", Request { headers: "# B: {{off}}" }).1 is .None
+        assert filled("/box", "x", "", Request { url: "https://x.test/{{{a}}}" }).0.url == "https://x.test/{1}"
+        assert filled("/box", "x", "", Request { url: "https://x.test/{{{{a}}}}" }).0.url == "https://x.test/{{1}}"
+        assert filled("/box", "x", "", Request { body: "{\"x\":{{{a}}}}" }).0.body == "{\"x\":{1}}"
+        assert filled("/box", "x", "", Request { url: "https://x.test/{{{nope}}}" }).1 == .Some("nope")
         assert envs_in("/box") == ["E"] && chosen_env("/box") == ""
         choose_env("/box", "Gone")?
         assert chosen_env("/box") == ""
