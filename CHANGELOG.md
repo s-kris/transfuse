@@ -2,7 +2,7 @@
 
 ## 2027-01-02
 
-Transfuse 0.38.0 is faster when you send many requests: they share a connection, and `transfuse run` can send several at a time. You can put the list in your own order, and it sorts names the way people read them. WebSockets and gRPC no longer need other programs.
+Transfuse 0.38.0 is faster when you send many requests: they share a connection, and `transfuse run` can send several at a time. You can put the list in your own order, and it sorts names the way people read them. WebSockets and gRPC no longer need other programs. 0.38.1 shows its text on all Macs with an Intel chip, shows the certificate of a server, reads Base64 in a reply, and opens maximised again if you closed it that way.
 
 ### Added
 

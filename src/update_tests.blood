@@ -14,7 +14,7 @@ test "it looks once a day, and says when a week and four weeks are new" {
     assert ask("25", 26) == "first=day" && ask("31", 32) == "first=week" && ask("26", 52) == "first=week" && ask("26", 53) == "first=month"
     // A clock that was set back is not a reason to stop.
     assert ask("40", 39) == "first=day"
-    assert transfuse.newer("99.0.0\n") == .Some("99.0.0") && transfuse.newer("0.38.1") == .Some("0.38.1")
+    assert transfuse.newer("99.0.0\n") == .Some("99.0.0") && transfuse.newer("0.38.2") == .Some("0.38.2")
     for old in [transfuse.VERSION, "0.9.9", "0.2.30", "", "<html>", "1.2", "1.2.3.4", "9.9.x", "-1.0.0", "https://a.test/9.9.9"] { assert transfuse.newer(old) is .None }
 }
 
