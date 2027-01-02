@@ -28,7 +28,12 @@ fn json_rows(text: str) -> Result<Vec<Vec<Pair>>, str> {
         i += 1
         if v is .Object { keys, values } {
             let row: Vec<Pair> = []
-            for k in 0..keys.len() { row.push(Pair { name: keys[k].trim().clone(), value: values[k].as_str() ?? values[k].encode() }) }
+            for k in 0..keys.len() {
+                let name = keys[k].trim().clone()
+                if name.is_empty() { continue }
+                for p in row { if p.name == name { return .Err("Item $i has two values named $name.") } }
+                row.push(Pair { name, value: values[k].as_str() ?? values[k].encode() })
+            }
             out.push(row)
         } else { return .Err("Item $i of the list isn't an object such as {\"name\": \"Ada\"}.") }
     }

@@ -34,6 +34,10 @@ test "a data file is read by its kind, up to a limit" {
         assert shown(read_data("/d.csv")) == "a=1|b=2"
         replace_file("/d.JSON", "\u{FEFF}[{\"a\":\"x\",\"n\":1.50,\"t\":true,\"z\":null,\"l\":[1,{\"b\":2}]},{}]")?
         assert shown(read_data("/d.JSON")) == "a=x|n=1.50|t=true|z=null|l=[1,{\"b\":2}];"
+        replace_file("/d.JSON", "[{\"a\":\"x\",\" a \":\"y\"}]")?
+        assert shown(read_data("/d.JSON")).starts_with("Item 1 has two values named a.")
+        replace_file("/d.JSON", "[{\"\":\"x\",\"a\":\"y\"}]")?
+        assert shown(read_data("/d.JSON")) == "a=y"
         for (text, why) in [("{\"a\":1}", "The JSON has to be a list"), ("[1]", "Item 1 of the list isn't"), ("[", "The file isn't correct"), ("[]", "The file has no rows.")] {
             replace_file("/e.json", text)?
             assert shown(read_data("/e.json")).starts_with(why)
