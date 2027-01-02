@@ -4,6 +4,7 @@
 
 void transfuse_window_zoom(void) {}
 void transfuse_window_start(void) {}
+void transfuse_window_field(float x, float y, float w, float h) {}
 void transfuse_window_keys(unsigned ch, bool shift) {}
 bool transfuse_window_pick(int kind, const unsigned char *title, size_t title_n, const unsigned char *name, size_t name_n) { return false; }
 int transfuse_window_picked(unsigned char *out, size_t n) { return 0; }

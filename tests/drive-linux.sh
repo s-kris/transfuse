@@ -79,6 +79,12 @@ click 700 66; say 'wrong.test'
 xdotool mousemove --window "$win" 900 66 mousedown 1; sleep .1   # Dragging over the address selects it
 xdotool mousemove --window "$win" 600 66; sleep .1; xdotool mousemove --window "$win" 340 66; sleep .1; xdotool mouseup 1; sleep .15
 shot dragged; say 'localhost:8765/x'
+click 300 26; say 'Name to select'   # and dragging over the name selects that
+xdotool mousemove --window "$win" 440 26 mousedown 1; sleep .1
+xdotool mousemove --window "$win" 340 26; sleep .1; xdotool mousemove --window "$win" 250 26; sleep .1; xdotool mouseup 1; sleep .15
+shot name-dragged; key ctrl+c
+[ "$(timeout 5 xclip -o -selection clipboard)" = 'Name to select' ] || fail 'selecting the name of a request with the mouse'
+key BackSpace
 click 300 66; xdotool mousemove --window "$win" 300 134; sleep .2
 shot menu                        # POST is lit under the mouse
 key Down; shot menu-keys; key Return   # and the arrow keys pick it

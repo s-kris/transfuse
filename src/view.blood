@@ -122,6 +122,9 @@ priv const OFF_IX: u64 = 1_000_000
 /// Everything but the pop-ups.
 fn root_id() -> ui.Id { ui.key("window").child("root") }
 
+/// Where the name of the request is.
+fn name_id() -> ui.Id { root_id().child("main").child("top").child("title").child("name") }
+
 /// Where the button that opens a menu is.
 fn pick_id(pick: Pick) -> ui.Id {
     let main = root_id().child("main")

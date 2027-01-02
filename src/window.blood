@@ -21,6 +21,8 @@ extern service MacWindow {
     fn start() = "transfuse_window_start"
     /// Whether there was a double-click since the last time, where, and how wide the window is.
     fn doubled(mut x: f32, mut y: f32, mut w: f32) -> bool = "transfuse_window_doubled"
+    /// Where the field in the title bar is, so that a drag there selects text and doesn't move the window. Call this after every turn.
+    fn field(x: f32, y: f32, w: f32, h: f32) = "transfuse_window_field"
     /// How many clicks the last press of the mouse was, such as 2 for a double-click. 0 if there was none since the last time.
     fn clicks() -> u32 = "transfuse_window_clicks"
     /// Whether Settings was picked there since the last time.
