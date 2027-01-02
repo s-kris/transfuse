@@ -12,7 +12,9 @@ fail() { shot failed; cat "$out/server.txt"; ls -la /Applications ~/Transfuse; e
 wait_for() { for _ in $(seq 300); do "$@" >/dev/null 2>&1 && return; sleep .1; done; return 1; }
 asked() { [ "$(grep -c 'GET /latest' "$out/server.txt")" -ge 2 ]; }   # Once by this script
 python3 "$here/web.py" "$web" 2> "$out/server.txt" & server=$!
-trap 'kill $server; pkill -f "$exe" || true' EXIT
+# The bash of macOS says that all is well when it stops at a name that isn't set, so only the last line says so.
+worked=
+trap 'kill $server; pkill -f "$exe" || true; [ -n "$worked" ] || exit 1' EXIT
 mkdir -p ~/Transfuse
 echo 1 > ~/Transfuse/.updates
 echo off > ~/Transfuse/.usage   # Answers the notice that would be in the place of the button
@@ -40,4 +42,5 @@ diff -r "$app" "$home/new/Transfuse.app" || fail 'putting the new app in place'
 [ -z "$(find /Applications -maxdepth 1 -name '.transfuse*')" ] || fail 'leaving nothing behind'
 grep -q latest ~/Transfuse/Mine.http || fail 'keeping the requests'
 grep -q "GET /v$version/transfuse-mac-$(uname -m).zip" "$out/server.txt" || fail 'taking the app for this chip'
+worked=1
 echo 'RESULT the update worked'
