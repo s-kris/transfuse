@@ -7,7 +7,8 @@ app=$1 out=$2 here=$(cd "$(dirname "$0")" && pwd)
 home=$(mktemp -d)
 box=$home/Transfuse
 cc "$here/hand.c" -o "$home/hand" -framework ApplicationServices -framework Carbon
-hand() { "$home/hand" "$@"; }
+tool=$home/hand
+hand() { "$tool" "$@"; }
 export LC_ALL=en_US.UTF-8
 
 shot() { screencapture -x "$out-$1.png"; }
@@ -40,7 +41,9 @@ hotkey 64 false; hotkey 61 true
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u; sleep 2
 start() { open -n --env HOME="$home" "$app"; sleep "$1"; pid=$(pgrep -f "$app/Contents/MacOS/transfuse") || fail 'opening'; }
 start 6
-trap 'kill $pid 2>/dev/null || true' EXIT
+# The bash of macOS says that all is well when it stops at a name that isn't set, so only the last line says so.
+worked=
+trap 'kill $pid 2>/dev/null || true; [ -n "$worked" ] || exit 1' EXIT
 read -r left top width height <<< "$(hand window "$pid")" || fail 'finding the window'
 echo "window at $left,$top size $width,$height"
 shot open
@@ -146,4 +149,5 @@ git_close() { quit 'after using git'; }
 . "$here/drive-git.sh"
 use_git "$old/git one"
 get_git "$old/git two" "$old/git one"
+worked=1
 echo "RESULT everything worked"

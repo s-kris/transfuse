@@ -422,7 +422,7 @@ if (!(Hub '1 Read').Contains('text/plain') -or !(Test-Path "$one\Transfuse\Shop\
 if (Hub '4 Refund') { Fail 'keeping a typed token here' }
 At 241 56; Keys '^,'; Start-Sleep -Milliseconds 300; OpenGroup 3; Shot git-settings; CloseIt 'after using git'
 New-Item -ItemType Directory -Force "$two\Transfuse" | Out-Null; Set-Content "$two\Transfuse\.updates" off
-GitOpen $two; Keys '^,'; Start-Sleep -Milliseconds 300; OpenGroup 3; At 372 -162; Start-Sleep -Milliseconds 600
+GitOpen $two; Keys '^,'; Start-Sleep -Milliseconds 300; OpenGroup 3; At 372 -139; Start-Sleep -Milliseconds 600
 At 0 19; Keys "$one\hub.git"; Shot git-connect; Keys '{ENTER}'; Start-Sleep 4; Shot git-full
 Keys '{ENTER}'
 if (!(WaitFor { Test-Path "$two\hub\Shop\Health.http" })) { Fail 'getting the requests of a repository' }
