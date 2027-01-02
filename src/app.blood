@@ -2165,7 +2165,7 @@ priv fn App.duplicate(mut s: App, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     s.arrange()
     for k in 0..s.saved.len() { if s.saved[k].name == name { s.unfold(name.clone()); s.open_saved(k); break } }
     // The name is what someone changes next.
-    cmds.focus(root_id().child("main").child("top").child("title").child("name"))
+    cmds.focus(name_id())
 }
 
 /// The name of the open request, if it has a file.
@@ -3611,6 +3611,19 @@ fn select_text(mut s: App, mut r: ui.app.Runner<ui.app.Main, Msg>, mut mouse: Fi
     }
 }
 
+/// Where the field with the name of the request is, or an empty place if it isn't there or something covers it.
+fn name_rect(s: App, mut r: ui.app.Runner<ui.app.Main, Msg>) -> ui.Rect {
+    let at = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if s.settings || s.sharing is .Some(_) || s.about is .Some(_) { return at }
+    let .Some(i) = r.find_slot(ui.app.MAIN) else { return at }
+    let slot = r.take_slot(i)
+    if move slot is .Some(win) {
+        at = win.session.scene.rect_of(name_id()) ?? at
+        r.restore_slot(i, move win)
+    }
+    at
+}
+
 /// Where this app is. On Windows it starts itself again for gRPC, and the program for scripts is beside it.
 priv fn own_path() -> str needs { MacWindow } {
     let room: Vec<u8> = []
@@ -3750,6 +3763,10 @@ pub fn main() -> u8 {
             if MacWindow.settings() { s.flip_settings(); s.menu = .None; r.invalidate(ui.app.MAIN) }
             let (x, y, w): (f32, f32, f32) = (0.0, 0.0, 0.0)
             if MacWindow.doubled(mut x, mut y, mut w) && on_bar(s, x / s.zoom(), y / s.zoom(), w / s.zoom()) { MacWindow.zoom() }
+            if transfuse.MAC {
+                let name = name_rect(s, mut r)
+                MacWindow.field(name.x * s.zoom(), name.y * s.zoom(), name.w * s.zoom(), name.h * s.zoom())
+            }
             let info = r.window(ui.app.MAIN) ?? ui.WindowInfo {}
             if see_system(mut s, info.focused, mut front, mut theme) { r.invalidate(ui.app.MAIN) }
             if !info.focused { away = true } else if away { away = false; s.look_again(); r.invalidate(ui.app.MAIN) }

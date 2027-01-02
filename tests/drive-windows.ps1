@@ -109,6 +109,9 @@ if (!(Expect 'eyJ1c2VycyI6')) { Fail 'showing a reply as Base64' }
 
 Click 80 28                      # New request
 Click 600 66; Keys 'wrong.test'; Drag 800 66 340; Shot dragged; Keys 'localhost:8765/x'   # Dragging over the address selects it
+Click 300 26; Keys 'Name to select'; Drag 440 26 250; Shot name-dragged; Keys '^c'   # and dragging over the name selects that
+if ("$(Get-Clipboard -Raw)" -ne 'Name to select') { Fail 'selecting the name of a request with the mouse' }
+Keys '{BACKSPACE}'
 Click 300 66; Click 300 134      # POST, from the menu
 Click 368 116                    # Body
 $word = -join [char[]](0x65E5, 0x672C, 0x8A9E, 0x20, 0xE9)

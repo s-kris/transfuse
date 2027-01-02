@@ -106,6 +106,18 @@ click 395 153; click 400 300; paste 'pm.test("the reply has our header", () => p
 key $RETURN cmd; sleep 2; shot scripts-sent
 reply | grep -q from-script || fail 'running a script'
 
+# The name of the request is in the title bar. Dragging over it selects it, and the window stays where it is.
+was=$(hand window "$pid")
+click 300 26; key $A cmd; paste 'Name to select'
+hand drag $((left + 440)) $((top + 26)) $((left + 250)); sleep .5; shot name-dragged
+[ "$(hand window "$pid")" = "$was" ] || fail 'keeping the window in place while the name is selected'
+printf nothing | pbcopy; key $C cmd
+[ "$(pbpaste)" = 'Name to select' ] || fail 'selecting the name of a request with the mouse'
+# Beside the name, the title bar still moves the window.
+hand drag $((left + 150)) $((top + 16)) $((left + 190)); sleep 1; shot moved
+[ "$(hand window "$pid")" != "$was" ] || fail 'moving the window by its title bar'
+read -r left top width height <<< "$(hand window "$pid")"
+
 click 720 66; key $END; paste '?changed=1'
 key $Q cmd; sleep 2
 if kill -0 "$pid" 2>/dev/null; then fail 'closing'; fi

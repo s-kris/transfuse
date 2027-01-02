@@ -19,6 +19,7 @@ Transfuse 0.38.0 is faster when you send many requests: they share a connection,
 
 ### Fixed
 
+- **0.38.1:** On a Mac, you can select the name of a request by dragging over it. Before, this moved the window most of the time. Thanks to feisar-uk for the report.
 - **0.38.1:** On Windows, the headers of a reply no longer end with a long block of letters. It was the certificate of the server, and it showed up when the app sent a request over `https://` with the `curl` program, such as through a proxy. Mac and Linux didn't have this. Thanks to ddatsh for the report.
 - **0.38.1:** A window that was maximised when you closed the app opens maximised again, on Mac, Windows and Linux. When you restore it, it goes back to the size it had before. On Windows and Linux, closing the app in full screen no longer changes the size that it opens with. Before, such a window came back as a large normal one, and its earlier size was lost. Thanks to ddatsh for the report.
 - **0.38.1:** On Linux with Wayland, the window keeps its size when the zoom isn't 100%. Before, it got smaller each time the app opened. GNOME wasn't affected, because the app uses X11 there.

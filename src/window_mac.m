@@ -64,6 +64,18 @@ bool transfuse_window_size(float *w, float *h) {
 bool transfuse_window_maximised(void) { return window().isZoomed; }
 void transfuse_window_maximise(void) { if (!window().isZoomed) [window() zoom:nil]; }
 
+// The name of a request is a field in the title bar, where macOS moves the window before the app sees the drag. So the window
+// can't be moved while the mouse is over the field. This counts from the top left, and a width of 0 means there is no field.
+void transfuse_window_field(float x, float y, float w, float h) {
+    NSWindow *now = window();
+    // A drag that has begun goes on as it is.
+    if (!now || NSEvent.pressedMouseButtons) return;
+    NSPoint at = now.mouseLocationOutsideOfEventStream;
+    at.y = now.contentView.frame.size.height - at.y;
+    bool move = !NSPointInRect(at, NSMakeRect(x, y, w, h));
+    if (now.movable != move) now.movable = move;
+}
+
 // The window keeps presses in its title bar to itself, so that it can be dragged. This only looks at them.
 static void look(NSEvent *e) {
     NSWindow *w = e.window;
