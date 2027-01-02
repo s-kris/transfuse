@@ -92,3 +92,19 @@ test "what is wrong with a .proto file is said" {
         assert transfuse.with_proto(transfuse.with_proto("A: b\n# @proto /x", .Some("/y z")), .None) == "A: b" && transfuse.proto_in("A: b\n# @proto  /y z ") == .Some("/y z") && transfuse.proto_in("# @proto ") is .None
     }
 }
+
+test "a .proto enum handles i64 minimum and rejects negated overflow" {
+    provide { std.sys.MemFs } {
+        let _: Option<()> = try std.sys.Fs.create_dir("/p")
+        put_proto("/p/min.proto", "syntax = \"proto3\";\nenum Bound { ZERO = 0; MIN = -9223372036854775808; HEX_MIN = -0x8000000000000000; }\nservice S { rpc Call(M) returns (M); }\nmessage M { Bound b = 1; }\n")
+        let res = transfuse.read_proto("/p/min.proto")
+        assert res is .Ok(_)
+        let .Ok(api) = res else { return }
+        assert api.names.len() == 1 && api.names[0].all.len() == 3
+        let i64_min = std.u64.cast_signed(0x8000_0000_0000_0000u64)
+        assert api.names[0].all[1].1 == i64_min
+        assert api.names[0].all[2].1 == i64_min
+        put_proto("/p/over.proto", "syntax = \"proto3\";\nenum Bad { TOO_LOW = -9223372036854775809; }\nservice S { rpc Call(M) returns (M); }\nmessage M { Bad b = 1; }\n")
+        assert !proto_wrong("/p/over.proto").is_empty()
+    }
+}

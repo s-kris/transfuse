@@ -142,7 +142,12 @@ priv fn Reader.number(mut r: Reader) -> i64 {
     } else { n = try std.num.parse_u64(t) }
     let .Some(n) = n else { r.wrong("a number"); return 0 }
     r.at += 1
-    if minus { -std.u64.cast_signed(n) } else { std.u64.cast_signed(n) }
+    if minus {
+        if n > 0x8000_0000_0000_0000u64 { r.wrong("a number"); return 0 }
+        if n == 0x8000_0000_0000_0000u64 { std.u64.cast_signed(n) } else { -std.u64.cast_signed(n) }
+    } else {
+        std.u64.cast_signed(n)
+    }
 }
 
 /// The options of a field, in brackets. Only the name in JSON matters.
