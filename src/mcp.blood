@@ -4,7 +4,7 @@ namespace transfuse
 
 /// The first one has no opening handshake. The others start with `initialize`.
 priv const VERSIONS: [str; 5] = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-priv const SERVER: str = r#"{"name":"transfuse","title":"Transfuse","version":"0.38.0"}"#
+priv const SERVER: str = r#"{"name":"transfuse","title":"Transfuse","version":"0.38.1"}"#
 priv const ABOUT: str = "Transfuse keeps the user's HTTP requests and gRPC calls. Prefer send_saved_request when a saved request fits, because it signs in with the user's own headers. Their values are hidden from you. {{name}} stands for a value from the environment the user chose."
 const HIDDEN: str = "(hidden)"
 const SHOWN_MAX: u64 = 100_000

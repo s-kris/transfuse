@@ -2,7 +2,7 @@
 /// With the usage statistics off, it only learns that someone asked. It gets no name, no number for this computer, and nothing about what the requests were. See updates/worker.js.
 namespace transfuse
 
-pub const VERSION: str = "0.38.0"
+pub const VERSION: str = "0.38.1"
 pub const UPDATE_URL: str = "https://transfuseapp.com/latest"
 pub const RELEASES: str = "https://github.com/s-kris/transfuse/releases/latest"
 /// `off`, `seen` once the app has told the user about the check, or the day of the last check.

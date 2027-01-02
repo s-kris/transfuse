@@ -2,7 +2,7 @@
 Package {
     name: "transfuse"
     // What Windows shows for the file. Keep it the same as the version in src/mcp.blood.
-    version: "0.38.0"
+    version: "0.38.1"
     src: "src"
     entry: "transfuse.app.main"
     toolchain: "0.0.30"
