@@ -123,14 +123,12 @@ pub fn App.on_git(mut s: App, move msg: GitMsg) needs { std.sys.Fs } {
     match move msg {
         .Push => {
             if !s.git_stored() { return }
+            s.git_ignores()
             s.git.off = []
             s.find_typed()
             s.git.off = s.git.typed.clone()
             s.git.message = ""
             s.git.page = .Push
-            // This can change a file, which the list then has too.
-            let _ = transfuse.keep_ignored(s.folder)
-            s.look_soon(0)
         }
         .PushNow => {
             if !s.git.can_push() || !s.git_stored() { return }
@@ -195,6 +193,17 @@ priv fn App.git_stored(mut s: App) -> bool needs { std.sys.Fs } {
     if s.clash || s.clash_vars { s.trouble = "Choose which version to keep first" }
     s.git.page = .None
     false
+}
+
+/// Tells git what never goes. If that changes the file, it is in the list right away, so nothing moves under the mouse later.
+priv fn App.git_ignores(mut s: App) needs { std.sys.Fs } {
+    let path = std.path.join(s.folder, ".gitignore")
+    let was = transfuse.read_text(path)
+    if !transfuse.keep_ignored(s.folder) || transfuse.read_text(path) == was { return }
+    for f in s.git.said.dirty { if f.path == ".gitignore" { return } }
+    let all: Vec<transfuse.GitFile> = [transfuse.GitFile { path: ".gitignore", how: if was is .None { "New" } else { "Changed" } }]
+    for f in s.git.said.dirty { all.push(f.clone()) }
+    s.git.said.dirty = all
 }
 
 /// Finds passwords and tokens in what would go out.

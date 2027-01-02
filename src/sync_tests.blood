@@ -24,31 +24,31 @@ test "the line about git shows only in a repository, and push asks what goes" {
         r.looked(known())
         assert r.w.rect_of(root_id().child("side").child("git").child("calm")) is .Some(_) && !r.line("push") && !r.line("pull")
         r.looked(transfuse.GitSaid { dirty: [transfuse.GitFile { path: "Shop/A.http", how: "New" }, transfuse.GitFile { path: "Shop/B.http", how: "Changed" }], waiting: [transfuse.GitFile { path: "Shop/C.http", how: "New" }], behind: 1, ..known() })
-        assert r.line("push") && r.s.git.page == .Push && r.s.git.ticked() == ["Shop/A.http"]
+        assert r.line("push") && r.s.git.page == .Push && r.s.git.ticked() == [".gitignore", "Shop/A.http"]
         // Git is told what never goes. What changes now comes into the list, without a tick if it has a password.
-        assert (transfuse.read_text("/box/.gitignore") ?? "").contains(".cookies") && r.s.git.look_ms == .Some(0)
+        assert (transfuse.read_text("/box/.gitignore") ?? "").contains(".cookies")
         transfuse.save("/box", "Shop/D", transfuse.Request { url: "a.test/4", headers: "Authorization: Bearer sk1234567890abcdef1234" })?
         let before = r.s.git.said.clone()
         let more = before.clone()
         more.dirty.push(transfuse.GitFile { path: "Shop/D.http", how: "New" })
         r.looked(more)
-        assert r.s.git.ticked() == ["Shop/A.http"]
+        assert r.s.git.ticked() == [".gitignore", "Shop/A.http"]
         r.looked(before)
         // There is no message yet.
         assert !r.end("push") && r.s.git.want is .None
-        assert r.press(git_id("files").index(0).child("box").child("tick"))
-        assert r.s.git.ticked().is_empty()
-        assert r.press(git_id("files").index(0).child("box").child("tick"))
+        assert r.press(git_id("files").index(1).child("box").child("tick"))
+        assert r.s.git.ticked() == [".gitignore"]
+        assert r.press(git_id("files").index(1).child("box").child("tick"))
         assert r.press(git_id("say").child("message"))
         r.type_text("Add A")
         // Keys of the window don't work behind it, and the title bar takes no click.
         assert r.s.git.message == "Add A" && on_bar(r.s, 600.0, 10.0, 1180.0)
         // The password goes to a private file, and then the request is ticked.
-        assert r.press(git_id("files").index(1).child("private"))
-        assert r.s.git.ticked().len() == 2 && !(transfuse.read_text("/box/Shop/B.http") ?? "").contains("sk1234") && (transfuse.read_text("/box/Shop/.variables.secrets") ?? "").contains("sk1234")
+        assert r.press(git_id("files").index(2).child("private"))
+        assert r.s.git.ticked().len() == 3 && !(transfuse.read_text("/box/Shop/B.http") ?? "").contains("sk1234") && (transfuse.read_text("/box/Shop/.variables.secrets") ?? "").contains("sk1234")
         assert r.end("push") && r.s.git.page == .Busy
         let .Some(ask) = r.s.git.want else { assert false; return }
-        assert ask.op == "commit" && ask.message == "Add A" && ask.files.len() == 2
+        assert ask.op == "commit" && ask.message == "Add A" && ask.files.len() == 3
         r.did(transfuse.GitSaid { ahead: 1, ..known() })
         assert r.s.git.want is .Some(next) && next.op == "fetch"
         r.did(transfuse.GitSaid { ahead: 1, ..known() })
