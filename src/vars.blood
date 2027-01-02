@@ -174,9 +174,8 @@ pub fn filled_with(folder: str, name: str, env: str, more: Map<str, str>, r: Req
         if live && same_name(full[0..colon].trim(), "content-type") && full.contains("x-www-form-urlencoded") { form = true }
     }
     pack(mut out, r, vars, form)
-    // What a server or a data file gave can have brackets that aren't names, so this looks before they are filled in.
-    for left in left_in(fill_own(sent, vars, false)) { if !vars.contains(left) && !is_made(left) { return (out, .Some(left.clone())) } }
-    (out, .None)
+    // What a server or a data file gave can have brackets that aren't names, so this doesn't look inside them.
+    (out, missing_in(sent, vars))
 }
 
 /// All values for a request, with the ones from replies and from a data file.
@@ -189,7 +188,20 @@ pub fn values_with(folder: str, name: str, env: str, more: Map<str, str>) -> Map
 /// The first name in the body that has no value. Such a request is sent, because brackets can also be part of a text.
 pub fn loose_in(folder: str, name: str, env: str, more: Map<str, str>, r: Request) -> Option<str> needs { std.sys.Fs } {
     let vars = values_with(folder, name, env, more)
-    for left in left_in(fill_own(r.body, vars, false)) { if !vars.contains(left) && !is_made(left) { return .Some(left.clone()) } }
+    missing_in(r.body, vars)
+}
+
+/// The first name that has no value, also one inside another value. The text itself isn't filled in for this,
+/// because a value that lands between brackets would look like a name, and names are shown.
+priv fn missing_in(text: str, vars: Map<str, str>) -> Option<str> {
+    let names = left_in(text)
+    let i: u64 = 0
+    while i < names.len() {
+        if vars.lookup(names[i]) is .Some(value) {
+            if !is_late(value) { for name in left_in(value) { if !names.contains(name) { names.push(name.clone()) } } }
+        } else if !is_made(names[i]) { return .Some(names[i].clone()) }
+        i += 1
+    }
     .None
 }
 
@@ -231,14 +243,17 @@ priv fn put_in(s: str, vars: Map<str, str>, form: bool, late: bool) -> (str, boo
         if out.len() > FILL_MAX { return (out, false) }
         let close = s.find_from("}}", open) ?? s.len()
         if close == s.len() { break }
-        out.push(s[at..open])
-        if vars.lookup(s[open + 2..close].trim().clone()) is .Some(value) && is_late(value) == late {
+        // Advance past a literal `{` before `{{name}}` (e.g. `{{{id}}}`).
+        let start = open
+        while (try s.find_from("{{", start + 1)) is .Ok(inner) && inner < close { start = inner }
+        out.push(s[at..start])
+        if vars.lookup(s[start + 2..close].trim().clone()) is .Some(value) && is_late(value) == late {
             // The mark is one byte.
             if late { value = value[1..value.len()].clone() }
             out.push(if form { escaped(value) } else { value })
             changed = true
         } else {
-            out.push(s[open..close + 2])
+            out.push(s[start..close + 2])
         }
         at = close + 2
     }
@@ -253,7 +268,9 @@ priv fn left_in(text: str) -> Vec<str> {
     while (try text.find_from("{{", at)) is .Ok(open) {
         let close = text.find_from("}}", open) ?? text.len()
         if close == text.len() { break }
-        let name = text[open + 2..close].trim().clone()
+        let start = open
+        while (try text.find_from("{{", start + 1)) is .Ok(inner) && inner < close { start = inner }
+        let name = text[start + 2..close].trim().clone()
         // Two brackets can also be part of a JSON body.
         if !name.is_empty() && !name.contains("\"") && !name.contains("\n") && !out.contains(name) { out.push(name) }
         at = close + 2
