@@ -177,21 +177,67 @@ priv fn reason(status: i64) -> str {
 
 /// Whether a host, maybe with a port, is this computer or an address in numbers. Phones and containers have names of their own for it.
 fn is_here(host: str) -> bool {
-    if host.starts_with("[") || host.is_empty() { return true }
-    let name = low(host[0..host.find(":") ?? host.len()])
+    if host.is_empty() { return true }
+    if host.starts_with("[") {
+        let .Ok(close) = (try host.find("]")) else { return false }
+        if close <= 1 || !is_ipv6_literal(host[1..close]) { return false }
+        if close + 1 == host.len() { return true }
+        return host.byte(close + 1) == 58 && is_valid_port(host[close + 2..host.len()])
+    }
+    if host.contains("]") { return false }
+    let name = host.clone()
+    if (try host.find(":")) is .Ok(c) {
+        if !is_valid_port(host[c + 1..host.len()]) { return false }
+        name = host[0..c].clone()
+    }
+    name = low(name)
+    if name.is_empty() || name.starts_with(".") { return false }
     if name == "localhost" || name.ends_with(".localhost") || name == "host.docker.internal" { return true }
-    for i in 0..name.len() { let b = name.byte(i); if b != 46 && (b < 48 || b > 57) { return false } }
-    true
+    is_ipv4_literal(name)
 }
 
 /// Whether a web page is from this computer or a network at home or at work. Its server could be anyone's if its address is another number.
 fn is_near(origin: str) -> bool {
-    let at = origin.find("://") ?? origin.len()
-    let host = low(origin[std.num.min(at + 3, origin.len())..origin.len()])
+    let lower = low(origin)
+    let start: u64 = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { return false }
+    let host = lower[start..lower.len()]
     if host.is_empty() || !is_here(host) { return false }
-    if host.starts_with("[") { return host.starts_with("[::1]") }
-    let first = host.byte(0)
-    first < 48 || first > 57 || host.starts_with("127.") || host.starts_with("10.") || host.starts_with("192.168.") || is_private_172(host)
+    if host.starts_with("[") { return host == "[::1]" || host.starts_with("[::1]:") }
+    let name = host[0..host.find(":") ?? host.len()]
+    name == "localhost" || name.ends_with(".localhost") || name == "host.docker.internal"
+        || name.starts_with("127.") || name.starts_with("10.") || name.starts_with("192.168.") || is_private_172(name)
+}
+
+priv fn is_valid_port(port: str) -> bool {
+    if port.is_empty() || port.len() > 5 { return false }
+    let n: u64 = 0
+    for i in 0..port.len() {
+        let b = port.byte(i)
+        if b < 48 || b > 57 { return false }
+        n = n * 10 + (b - 48).to_u64()
+    }
+    n >= 1 && n <= 65535
+}
+
+priv fn is_ipv4_literal(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() != 4 { return false }
+    for part in parts {
+        if parse_octet(part) < 0 { return false }
+    }
+    true
+}
+
+priv fn is_ipv6_literal(addr: str) -> bool {
+    if addr.is_empty() || !addr.contains(":") || addr.contains(":::") { return false }
+    if addr.starts_with(":") && !addr.starts_with("::") { return false }
+    if addr.ends_with(":") && !addr.ends_with("::") { return false }
+    for i in 0..addr.len() {
+        let b = addr.byte(i)
+        let is_hex = (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+        if !is_hex && b != 58 && b != 46 { return false }
+    }
+    true
 }
 
 /// Whether `host` (maybe with a port) is an IPv4 address in `172.16.0.0/12`.
