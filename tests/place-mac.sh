@@ -3,7 +3,9 @@
 set -eu
 zip=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") version=$2 here=$(cd "$(dirname "$0")" && pwd)
 home=$(mktemp -d)
-trap 'chmod -R u+w "$home"; rm -rf "$home"' EXIT
+# The bash of macOS says that all is well when it stops at a name that isn't set, so only the last line says so.
+worked=
+trap 'chmod -R u+w "$home"; rm -rf "$home"; [ -n "$worked" ] || exit 1' EXIT
 sed -n '/^priv const PLACE_MAC/,/^"#/p' "$here/../src/install.blood" | sed '1d;$d' > "$home/place.sh"
 [ -s "$home/place.sh" ]
 apps="$home/My Apps" app="$home/My Apps/Transfuse.app"
@@ -36,3 +38,4 @@ codesign --remove-signature "$home/bad/Transfuse.app"; pack; stays 'an app witho
 rm -rf "$home/bad/Transfuse.app"; pack; stays 'a zip without the app' "$version"
 # A folder where this user can't write.
 fresh "$zip"; chmod 555 "$apps"; stays 'a folder of the administrator' "$version"; chmod 755 "$apps"
+worked=1

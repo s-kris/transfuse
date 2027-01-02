@@ -8,7 +8,9 @@ home=$(mktemp -d) pid=
 box=$home/Transfuse
 if curl -s localhost:8765/seen >/dev/null; then echo 'Another test is using port 8765.'; exit 1; fi
 python3 "$here/server.py" 2>/dev/null & server=$!
-trap 'kill $server $pid 2>/dev/null || true' EXIT
+# The bash of macOS says that all is well when it stops at a name that isn't set, so only the last line says so.
+worked=
+trap 'kill $server $pid 2>/dev/null || true; [ -n "$worked" ] || exit 1' EXIT
 wait_for() { for _ in $(seq 100); do "$@" >/dev/null 2>&1 && return; sleep .1; done; return 1; }
 fail() { echo "FAILED: $1"; exit 1; }
 seen() { curl -s localhost:8765/seen; }
@@ -136,4 +138,5 @@ printf '%s\n' "frame $home/size4" 'double 120 20' 'wait 1' "frame $home/size5" '
 start; wait_for closed || fail 'closing after a zoomed window'
 echo "Window: $(cat "$home/size1"), zoomed $(cat "$home/size2"), opened again $(cat "$home/size4"), then $(cat "$home/size5"). Kept: $(cat "$box/.layout")"
 [ "$(cat "$home/size4")" = "$(cat "$home/size2")" ] && [ "$(cat "$home/size5")" = "$(cat "$home/size1")" ] || fail 'opening a zoomed window again'
+worked=1
 echo "RESULT everything worked"
