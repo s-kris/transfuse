@@ -2,7 +2,7 @@ namespace transfuse
 
 test "values are filled in where they belong" {
     provide { std.sys.MemFs } {
-        replace_file("/box/variables.env", "a=1\nb=1\nc=1\nd=1\n# off=1\nempty=\nform=x y&{{a}}\n")?
+        replace_file("/box/variables.env", "a=1\nb=1\nc=1\nd=1\n# off=1\nempty=\nform=x y&{{a}}\ndeep={{{deeper}}}\ndeeper={{nope}}\n")?
         replace_file("/box/S/variables.env", "b=2\nc=2\nd=2\n")?
         replace_file("/box/E.env", "c=3\nd=3\nurl = http://x.test/?q=1 \n")?
         replace_file("/box/S/T/variables.env", "d=4\n")?
@@ -25,6 +25,12 @@ test "values are filled in where they belong" {
         assert filled("/box", "x", "", Request { url: "https://x.test/{{{{a}}}}" }).0.url == "https://x.test/{{1}}"
         assert filled("/box", "x", "", Request { body: "{\"x\":{{{a}}}}" }).0.body == "{\"x\":{1}}"
         assert filled("/box", "x", "", Request { url: "https://x.test/{{{nope}}}" }).1 == .Some("nope")
+        assert filled("/box", "x", "", Request { url: "https://x.test/{{{$$guid}}}" }).1 is .None
+        // A value between brackets isn't a name. It can be a password, and the name is shown.
+        assert filled("/box", "x", "", Request { url: "https://x.test/{{{{a}}}}" }).1 is .None
+        assert loose_in("/box", "x", "", Map.new<str, str>(), Request { body: "{{{{a}}}}" }) is .None
+        // A name inside a value still needs one.
+        assert filled("/box", "x", "", Request { url: "{{deep}}" }).1 == .Some("nope")
         assert envs_in("/box") == ["E"] && chosen_env("/box") == ""
         choose_env("/box", "Gone")?
         assert chosen_env("/box") == ""
