@@ -1570,6 +1570,31 @@ test "the mouse selects text in a field" {
         r.type_text("b.test/x")
         assert r.s.url == "b.test/x"
 
+        // The last movement counts too if the button was up before the app saw it, also outside the field.
+        for to in [b.x + 2.0, b.x - 50.0] {
+            r.does(.Move { x: b.x + 300.0, y })
+            r.does(.Down { x: b.x + 300.0, y })
+            let _ = mouse.follow(mut r.w, 0, 14 * sec)
+            r.does(.Move { x: b.x + 40.0, y })
+            let _ = mouse.follow(mut r.w, 0, 15 * sec)
+            assert mouse.text.selected() != "b.test/x"
+            r.does(.Move { x: to, y })
+            r.does(.Up { x: to, y })
+            assert mouse.follow(mut r.w, 0, 16 * sec) is .Some(_) && mouse.text.selected() == "b.test/x"
+            r.does(.Move { x: b.x + 90.0, y })
+            assert mouse.follow(mut r.w, 0, 17 * sec) is .None
+        }
+        // When the system takes the mouse away, what was selected stays.
+        r.does(.Move { x: b.x + 300.0, y })
+        r.does(.Down { x: b.x + 300.0, y })
+        let _ = mouse.follow(mut r.w, 0, 18 * sec)
+        r.does(.Move { x: b.x + 40.0, y })
+        let _ = mouse.follow(mut r.w, 0, 18 * sec + 1)
+        let part = mouse.text.selected()
+        r.does(ui.Input.Cancel)
+        let _ = mouse.follow(mut r.w, 0, 18 * sec + 2)
+        assert !part.is_empty() && mouse.text.selected() == part
+
         // Two quick clicks take a word, also if both were over before the app looked.
         r.does(.Move { x: b.x + 14.0, y })
         for i in 0..2 {
